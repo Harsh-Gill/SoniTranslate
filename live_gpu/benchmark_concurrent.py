@@ -24,7 +24,7 @@ def main(args):
     output = Path(args.output).resolve()
     if output.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError('Benchmark output must be outside the source checkout')
-    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    output.mkdir(parents=True, exist_ok=args.resume, mode=0o700)
     token = json.loads(sys.stdin.readline())['session_token']
     session = requests.Session()
     session.headers.update({'Origin': args.origin, 'Referer': args.origin+'/',
@@ -33,6 +33,9 @@ def main(args):
         'languages':LANGUAGES,'gpu_slot_limit':1,'jobs':[],'events':[],
         'submission_path':'Authenticated deployed API after private source staging; not a large browser-upload test'}
 
+    if args.resume:
+        state=json.loads((output/'status.json').read_text())
+
     def event(name, **fields):
         row = {'event':name,'epoch':time.time(),**fields}
         state['events'].append(row)
@@ -40,14 +43,23 @@ def main(args):
         print(json.dumps(row),flush=True)
 
     def get(path):
-        response=session.get(args.base+path,timeout=45);response.raise_for_status();return response.json()
+        for attempt in range(5):
+            try:
+                response=session.get(args.base+path,timeout=45);response.raise_for_status();return response.json()
+            except requests.RequestException as error:
+                if attempt==4:raise
+                event('monitor_retry',error_type=type(error).__name__,attempt=attempt+1)
+                time.sleep(min(10,2**attempt))
 
-    assert not [j for j in get('/api/jobs?limit=100')['jobs'] if j['status'] in ('queued','processing')], 'Site is already busy'
+    if not args.resume:
+        assert not [j for j in get('/api/jobs?limit=100')['jobs'] if j['status'] in ('queued','processing')], 'Site is already busy'
     assert len(get('/api/languages'))==22, 'Unexpected target registry'
     for part, value in enumerate(args.videos,1):
+        if any(j['part']==part for j in state['jobs']):continue
         video=Path(value)
         info=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration,size','-of','json',str(video)]))['format']
-        digest=hashlib.file_digest(video.open('rb'),'sha256').hexdigest()
+        with video.open('rb') as source_stream:
+            digest=hashlib.file_digest(source_stream,'sha256').hexdigest()
         start=time.time()
         with video.open('rb') as stream:
             response=session.post(args.base+'/api/jobs',files={'file':(f'concurrent-part{part}.mp4',stream,'video/mp4')},data={
@@ -59,7 +71,7 @@ def main(args):
             'source_bytes':int(info['size']),'source_sha256':digest,'submitted_epoch':time.time(),
             'upload_seconds':time.time()-start}
         state['jobs'].append(job);event('job_submitted',part=part,job_id=iid,upload_seconds=job['upload_seconds'])
-    state['both_submitted_epoch']=time.time();markers={};deadline=time.time()+2*3600
+    state.setdefault('both_submitted_epoch',time.time());markers={};deadline=time.time()+2*3600
     while time.time()<deadline:
         terminal=True
         for job in state['jobs']:
@@ -115,5 +127,5 @@ def main(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--base',default='http://127.0.0.1:8000')
     parser.add_argument('--origin',default='https://aichatbot.marinepals.com')
-    parser.add_argument('--metrics',default='/var/lib/sonitranslate/metrics');parser.add_argument('--output',required=True)
+    parser.add_argument('--metrics',default='/var/lib/sonitranslate/metrics');parser.add_argument('--output',required=True);parser.add_argument('--resume',action='store_true')
     parser.add_argument('videos',nargs=2);main(parser.parse_args())
