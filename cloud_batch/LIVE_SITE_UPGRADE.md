@@ -44,6 +44,8 @@ The Compress-only view exposes Fast and Smallest-files profiles. Its result show
 
 The latest two-course experiment already supplies 44 validated language-pair artifacts. Reuse that evidence for the runner; it does not by itself prove that the live UI/worker integration has been deployed or accepted.
 
-## Prepared implementation
+## Live GPU implementation
 
-The reviewed implementation is now staged under `../live_site/` and `../live_gpu/`. See the GPU deployment plan there. Persistent AWS setup was blocked by automatic approval review pending explicit approval for the restricted service identity and cloud control plane. The GPU feature is not deployed and has no new live hardware benchmark yet.
+The implementation under `../live_site/` and `../live_gpu/` is deployed and its five GPU acceptance checks passed on 2026-11-28. Actual full-source CUDA/NVENC runs, 44 delivered translated pairs with targeted recovery, public authenticated downloads, duration/cap checks and terminated rentals are recorded in `../live_gpu/BENCHMARKS_2026-11-28.md`.
+
+GPU preprocessing is on demand; CPU Fast is the default video compression profile based on measured size/latency. The public large-video upload HTTP 413 remains a separate limitation. UI redesign and a dedicated failed-only-retry button above remain proposals; manual target selection and the existing supplied-SRT path were used for recovery.

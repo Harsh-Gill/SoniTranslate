@@ -2,7 +2,7 @@
 
 The application changes are under `live_site/`. The user explicitly approved the scoped AWS setup on 2026-11-28 after disclosure of persistent controller resources and the invoke-only service credential. Deployment and full-course hardware acceptance are tracked separately; source checks alone do not establish production readiness.
 
-## Proposed AWS scope
+## Deployed AWS scope
 
 Deploy in the already selected personal account and Oregon region:
 
@@ -23,9 +23,9 @@ The service access key is durable and must be protected and rotated/revoked by t
 
 - CUDA transcription uses the same WhisperX 3.8.2 functions, selected model and alignment logic as the CPU site. Demucs uses the same `htdemucs` separation function. Worker failures do not silently run expensive work back on CPU. Original-audio fallback is rejected for a requested GPU vocal-separation task.
 - Existing supplied-SRT, source-language detection, mixed-speaker, WAV and OGG paths remain available. Diarization/gender handling remains in the site pipeline; API translation and Edge speech are not GPU inference.
-- Fast video optimisation uses NVIDIA H.264 NVENC when GPU access is enabled. Smallest-file optimisation keeps the CPU profile. NVENC CQ26 and x264 CRF26 are different encoder controls; compare quality as well as time and size.
+- Fast video optimisation defaults to CPU veryfast/CRF26. Optional NVENC requires `gpu_compression: true` in private configuration. Cold full-source tests favored CPU Fast for file size and shorter-course latency; Smallest retains CPU veryslow/CRF28. NVENC CQ26 and x264 CRF26 are different quality controls.
 - MP3 assembly avoids repeatedly copying the full timeline. Background mixing, duration enforcement and 64 kbps mono output use one final encode. The 1.5x cap and rejection of missing/silent narration remain.
-- Bengali, Sinhala and Polish expand the live registry to 22 targets. Russian requests are serialized and have bounded word-preserving chunk recovery; full-course recovery still requires the live benchmark.
+- Bengali, Sinhala and Polish expand the live registry to 22 targets. Russian requests are serialized and have bounded word-preserving chunk recovery. Full-course Russian, Bengali and Sinhala outputs passed targeted recovery.
 - The UI reports actual GPU preprocessing/compression after completion, rather than assuming that every phase uses GPU. Only safe compute/timing/cost fields are exposed through the authenticated job API.
 
 ## Provision after explicit approval
@@ -41,7 +41,7 @@ Credential output inside the Git checkout is rejected. `host-gpu.json` must be t
 
 Before changing production source: verify no queued/processing jobs, record current source hashes, back up the intended source files and test the staged app against isolated data. Deploy only the reviewed `live_site` files. Preserve the existing secrets, database, media, service configuration and authentication. Restart in the idle window, verify login/languages/jobs/download routes, then run the full-course acceptance below. Restore the source backup and disable GPU configuration if the release fails.
 
-## Finite acceptance after approval
+## Finite acceptance — 5/5 accepted on 2026-11-28
 
 1. Verify the invoke-only identity, encrypted/private staging, no worker ingress and cleanup/expiry configuration.
 2. Exercise actual CUDA transcription/separation and NVENC. Record GPU name, cold start, dependency/model load, processing, transfers and confirmed termination; mocks are not GPU benchmarks.
@@ -62,3 +62,5 @@ The optional `deploy_tts.py` creates `sonitranslate-tts-relay-v1` with a separat
 The app first requests Edge speech normally. Missing audio or a timeout can retry through the relay using the same voice and text. Audio decoding and silence rejection still happen before a language is accepted. Russian male narration uses Brian Multilingual after full-text probes found native Dmitry unreliable. Bengali and Sinhala retain their native selected voices. Relay errors remain failures, never placeholder narration.
 
 Provision with `python live_gpu/deploy_tts.py --account EXPECTED_ACCOUNT --output /private/operator/gpu-release`, then transfer the updated private configuration through the administrative connection. Package dependencies are built for Linux Python 3.12 in a temporary directory and are excluded from Git. Only the tested source is committed.
+
+Measured results and the existing public-upload limitation are recorded in [the accepted benchmark report](BENCHMARKS_2026-11-28.md). All six test rentals terminated, with no service EBS volumes remaining. Temporary job data was removed; the private controller and optional speech relay remain for future requests.

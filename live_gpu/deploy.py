@@ -140,7 +140,7 @@ def deploy(args):
     result = {"function": name, "function_arn": function_arn, "region": args.region,
               "bucket": bucket, "role": role_name, "security_group": sg, "worker_key": worker_key,
               "limits": {"concurrent_gpus": 1, "instance_minutes": 25, "daily_launches": 8},
-              "host_permissions": "Invoke this private Lambda only", "deployed_epoch": time.time()}
+              "host_permissions": "Invoke approved private Lambda functions only", "deployed_epoch": time.time()}
     (out / "deployment.json").write_text(json.dumps(result, indent=2))
     print(json.dumps({k: result[k] for k in ("function", "region", "limits", "host_permissions")}))
 
