@@ -572,8 +572,12 @@ def _openrouter_batch(items, target_lang, source_lang, api_key, model_name, corr
         system += " Tagalog: 'ask the officer to explain it again' = 'hilingin sa opisyal na ipaliwanag itong muli', never explain it to the officer. 'Drain it' = 'patuluin ang laman nito', never 'alalayan'."
     elif target_lang == "ko":
         system += " For short Korean distress reports use concise radio wording, e.g. 'We are sinking' = '침몰 중!'. Omit courtesy endings and pronouns only when the context already identifies the vessel or speaker; never change who is acting."
+    if target_lang == "si":
+        system += " Sinhala is සිංහල, the Sri Lankan language (si-LK). Write Sinhala script U+0D80–U+0DFF; never Amharic or Ethiopic script."
     primary_model = ("gemini-3.1-flash-lite" if model_name == "gemini-2.5-flash-lite"
                      and (correction or target_lang in ("my", "tl")) else model_name)
+    if target_lang == "si" and model_name == "gemini-2.5-flash-lite":
+        primary_model = "gemini-3.1-flash-lite"
     google_provider = model_name.startswith("gemini-")
     endpoint = ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
                 if google_provider else "https://openrouter.ai/api/v1/chat/completions")
@@ -634,6 +638,13 @@ def _openrouter_batch(items, target_lang, source_lang, api_key, model_name, corr
                 parsed[index] = text.strip()
             if set(parsed) != wanted:
                 raise ValueError("Incomplete translation")
+            from language_validation import target_script_valid
+            if any(not target_script_valid(text, target_lang) for text in parsed.values()):
+                from job_metrics import emit
+                emit("translation_rejected", reason="target_script", target_language=target_lang,
+                     returned_model=request_model)
+                system += f" The last output used the wrong script. Use only natural {target} with its correct writing system, retaining required Latin technical terms."
+                raise ValueError("Translation used the wrong target-language script")
             unchanged = [item for item in items if not correction and source_lang != target_lang
                          and len(item['text'])>=40 and len(item['text'].split())>=5
                          and parsed[item['id']]==item['text'].strip()]
