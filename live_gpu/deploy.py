@@ -124,9 +124,13 @@ def deploy(args):
         iam.create_user(UserName=user_name)
     except iam.exceptions.EntityAlreadyExistsException:
         pass
-    iam.put_user_policy(UserName=user_name, PolicyName="InvokeGpuBrokerOnly", PolicyDocument=json.dumps({
-        "Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": function_arn}]}))
     credentials_file = out / "host-gpu.json"
+    invoke_resources = [function_arn]
+    if credentials_file.exists() and json.loads(credentials_file.read_text()).get("tts_function") == "sonitranslate-tts-relay-v1":
+        relay = lam.get_function(FunctionName="sonitranslate-tts-relay-v1")
+        invoke_resources.append(relay["Configuration"]["FunctionArn"])
+    iam.put_user_policy(UserName=user_name, PolicyName="InvokeGpuBrokerOnly", PolicyDocument=json.dumps({
+        "Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": invoke_resources}]}))
     if not credentials_file.exists():
         assert not iam.list_access_keys(UserName=user_name)["AccessKeyMetadata"], "Existing service key requires operator recovery"
         key = iam.create_access_key(UserName=user_name)["AccessKey"]

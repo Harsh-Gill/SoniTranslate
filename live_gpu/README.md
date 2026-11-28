@@ -9,7 +9,7 @@ Deploy in the already selected personal account and Oregon region:
 - One private Lambda broker, with no Function URL or public API endpoint. Its reserved concurrency is one.
 - One encrypted S3 bucket with public access blocked. Each job uses its own random prefix and signed object URLs. Finished jobs are deleted; abandoned job prefixes have a one-day lifecycle expiration rule.
 - One execution role for that broker. It can launch only the selected AMI as `g4dn.xlarge`, tag the temporary resources, describe instances, terminate this service's tagged instances, use its own bucket and write its own logs. The source policy is in `deploy.py`.
-- One service IAM user/access key whose sole AWS permission is invoking that exact broker function. Store it outside Git and in a restricted configuration file on the existing translation server. The site's personal/admin AWS credentials are never copied to the server.
+- One service IAM user/access key whose AWS permissions are limited to invoking that exact broker and, when deployed, the private speech relay. Store it outside Git and in a restricted configuration file on the existing translation server. The site's personal/admin AWS credentials are never copied to the server.
 - One outbound-only security group with no inbound rules or SSH key pair on GPU workers.
 - A five-minute EventBridge expiry sweep. Workers also have a 25-minute local shutdown timer, terminate-on-shutdown, and delete-on-termination encrypted EBS volumes.
 
@@ -54,3 +54,11 @@ The previously observed public HTTP 413 for the large original is a separate upl
 ## Disable / revoke
 
 Wait for or terminate the service's current rental, set the site's GPU configuration to disabled and restore the prior source if necessary. Revoke/delete the invoke-only service key through the owning AWS account. Keep the expiry mechanism available until all service instances are confirmed terminated. Remove the persistent broker resources only after checking their exact deployment manifest and retained job data; do not delete unrelated account resources.
+
+## Speech recovery
+
+The optional `deploy_tts.py` creates `sonitranslate-tts-relay-v1` with a separate Lambda execution role that has **no AWS permission policies**, no public endpoint and no logging permissions. It receives only translated text, an allowlisted voice and a bounded speech rate, and returns MP3 bytes in memory. It does not rent a GPU. The existing invoke-only service key is reused, with permission restricted to the two exact function ARNs. The GPU deploy script preserves that allowlist on subsequent releases.
+
+The app first requests Edge speech normally. Missing audio or a timeout can retry through the relay using the same voice and text. Audio decoding and silence rejection still happen before a language is accepted. Russian male narration uses Brian Multilingual after full-text probes found native Dmitry unreliable. Bengali and Sinhala retain their native selected voices. Relay errors remain failures, never placeholder narration.
+
+Provision with `python live_gpu/deploy_tts.py --account EXPECTED_ACCOUNT --output /private/operator/gpu-release`, then transfer the updated private configuration through the administrative connection. Package dependencies are built for Linux Python 3.12 in a temporary directory and are excluded from Git. Only the tested source is committed.

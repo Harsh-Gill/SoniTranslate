@@ -63,7 +63,7 @@ DEFAULT_VOICES = {
     "id": "id-ID-ArdiNeural",
     "th": "th-TH-NiwatNeural",
     "vi": "vi-VN-NamMinhNeural",
-    "ru": "ru-RU-DmitryNeural",
+    "ru": "en-US-BrianMultilingualNeural",
     "my": "my-MM-ThihaNeural",
     "ar": "ar-SA-HamedNeural",
     "ro": "ro-RO-EmilNeural",

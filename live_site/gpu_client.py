@@ -161,3 +161,30 @@ def compress(source, folder, duration_ms, progress=None):
         return None
     return GpuClient(config, progress).run(source, folder, {"task": "compress", "model": "base",
         "source_lang": None, "transcribe": False, "separate": False, "duration_ms": duration_ms})
+
+
+def synthesize_speech(text, voice, rate="+0%"):
+    """Retry a missing Edge response in the private CPU relay, preserving voice."""
+    import base64
+    config = configuration()
+    if not config or not config.get("tts_function"):
+        return None
+    config = dict(config, function=config["tts_function"])
+    start = time.monotonic()
+    try:
+        result = GpuClient(config).call("speech", uuid.uuid4().hex,
+            text=text, voice=voice, rate=rate)
+        if result.get("error_type"):
+            raise GpuUnavailable("Speech relay failed (" + result["error_type"] + ")")
+        if result.get("voice") != voice:
+            raise GpuUnavailable("Speech relay returned an unexpected voice")
+        data = base64.b64decode(result["audio_base64"], validate=True)
+        if not 100 <= len(data) <= 3 * 1024 * 1024:
+            raise GpuUnavailable("Speech relay returned an invalid audio size")
+        emit("speech_relay", voice=voice, audio_bytes=len(data), outcome="returned",
+             elapsed_seconds=time.monotonic()-start)
+        return data
+    except Exception as error:
+        emit("speech_relay", voice=voice, outcome="raised", error_type=type(error).__name__,
+             elapsed_seconds=time.monotonic()-start)
+        raise

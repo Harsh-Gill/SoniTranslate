@@ -926,8 +926,15 @@ async def _generate_tts_segment(
     while not _SPEECH_LIMIT.acquire(blocking=False):
         await asyncio.sleep(.05)
     try:
-        communicate = edge_tts.Communicate(text, voice, rate=rate)
-        await asyncio.wait_for(communicate.save(output_path),timeout=_SPEECH_TIMEOUT_SECONDS)
+        try:
+            communicate = edge_tts.Communicate(text, voice, rate=rate)
+            await asyncio.wait_for(communicate.save(output_path),timeout=_SPEECH_TIMEOUT_SECONDS)
+        except (edge_tts.exceptions.NoAudioReceived, asyncio.TimeoutError):
+            from gpu_client import synthesize_speech
+            audio = await asyncio.to_thread(synthesize_speech, text, voice, rate)
+            if audio is None:
+                raise
+            Path(output_path).write_bytes(audio)
     finally:
         _SPEECH_LIMIT.release()
 
