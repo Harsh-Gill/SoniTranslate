@@ -49,10 +49,14 @@ def main(config_path):
                 paths.update(Path(p).resolve() for p in glob.glob(
                     str(Path(sys.prefix) / "lib/python*/site-packages" / pattern)))
             def warm_library(path):
+                remaining = 16 * 1024 * 1024
                 with path.open("rb") as stream:
-                    while stream.read(1024 * 1024):
-                        pass
-            prefetch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
+                    while remaining > 0:
+                        chunk = stream.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+            prefetch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
             prefetch_futures = [prefetch_pool.submit(warm_library, p) for p in paths if p.is_file()]
         if shutil.which("ffmpeg") is None:
             subprocess.run(["apt-get", "update", "-qq"], check=True)
@@ -82,11 +86,11 @@ def main(config_path):
                 "soundfile", "pydub", "numpy", "tqdm", "requests"], check=True))
             if prefetch_pool is not None:
                 wait_started = time.perf_counter()
-                concurrent.futures.wait(prefetch_futures, timeout=30)
+                concurrent.futures.wait(prefetch_futures, timeout=0)
                 report["metrics"]["prefetch_wait"] = time.perf_counter() - wait_started
                 report["prefetch"] = {"libraries": len(prefetch_futures),
                     "completed": sum(f.done() and f.exception() is None for f in prefetch_futures),
-                    "overlapped_with_setup": True}
+                    "overlapped_with_setup": True, "max_bytes_per_library": 16 * 1024 * 1024}
                 prefetch_pool.shutdown(wait=False)
             def load_runtime():
                 import torch
