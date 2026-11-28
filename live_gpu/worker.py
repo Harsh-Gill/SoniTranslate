@@ -39,7 +39,7 @@ def main(config_path):
         publish("gpu_ready")
         if shutil.which("ffmpeg") is None:
             subprocess.run(["apt-get", "update", "-qq"], check=True)
-            subprocess.run(["apt-get", "install", "-y", "-qq", "ffmpeg"], check=True)
+            subprocess.run(["apt-get", "install", "--no-install-recommends", "-y", "-qq", "ffmpeg"], check=True)
         source = root / ("input.mp4" if cfg["task"] == "compress" else "input.wav")
         def download():
             with urllib.request.urlopen(cfg["input_url"], timeout=180) as response, source.open("wb") as out:
@@ -60,11 +60,19 @@ def main(config_path):
             measured("dependencies", lambda: subprocess.run([
                 sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
                 "--upgrade-strategy", "only-if-needed", "whisperx==3.8.2", "transformers==4.57.6",
-                "demucs==4.0.1", "edge-tts==7.3.1", "nest-asyncio", "deep-translator"], check=True))
-            import torch
-            torch.set_num_threads(4)
-            assert torch.cuda.is_available(), "CUDA not available"
-            from translate_audio import transcribe, separate_vocals
+                "demucs==4.0.1", "edge-tts==7.3.1", "faster-whisper==1.2.1", "pyannote.audio==4.0.4",
+                "torch==2.8.0", "torchaudio==2.8.0", "nest-asyncio", "deep-translator",
+                "soundfile", "pydub", "numpy", "tqdm", "requests"], check=True))
+            def load_runtime():
+                import torch
+                torch.set_num_threads(4)
+                assert torch.cuda.is_available(), "CUDA not available"
+                from translate_audio import transcribe, separate_vocals
+                return transcribe, separate_vocals
+            transcribe, separate_vocals = measured("runtime_imports", load_runtime)
+            from importlib.metadata import version
+            report["software_versions"] = {name: version(name) for name in
+                ("torch", "torchaudio", "whisperx", "faster-whisper", "pyannote.audio", "transformers", "demucs")}
             artifacts = []
             if cfg["transcribe"]:
                 result = measured("transcription", lambda: transcribe(
