@@ -177,7 +177,9 @@ def synthesize_speech(text, voice, rate="+0%"):
         result = GpuClient(config).call("speech", uuid.uuid4().hex,
             text=text, voice=voice, rate=rate)
         if result.get("error_type"):
-            raise GpuUnavailable("Speech relay failed (" + result["error_type"] + ")")
+            error = GpuUnavailable("Speech relay failed (" + result["error_type"] + ")")
+            error.provider_error_type = result["error_type"]
+            raise error
         if result.get("voice") != voice:
             raise GpuUnavailable("Speech relay returned an unexpected voice")
         data = base64.b64decode(result["audio_base64"], validate=True)
@@ -188,5 +190,6 @@ def synthesize_speech(text, voice, rate="+0%"):
         return data
     except Exception as error:
         emit("speech_relay", voice=voice, outcome="raised", error_type=type(error).__name__,
+             provider_error_type=getattr(error, "provider_error_type", None),
              elapsed_seconds=time.monotonic()-start)
         raise

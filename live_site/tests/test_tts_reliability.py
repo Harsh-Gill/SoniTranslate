@@ -106,6 +106,23 @@ class SpeechReliabilityTests(unittest.TestCase):
         self.assertEqual(len(self.generate()), 1)
         self.assertEqual(rates, ['+30%', '+0%'])
 
+    def test_sinhala_chunk_recovery_preserves_every_word_number_and_voice(self):
+        text = 'කපාටය 2 විවෘත කිරීමට පෙර එන්ජිම නවත්වන්න.'
+        self.segment['text'] = text
+        requests = []
+        async def generate(content, voice, path, rate):
+            requests.append((content, voice, rate))
+            if content == text:
+                raise RuntimeError('Missing native and relay speech')
+            sf.write(path, np.ones(1600)*.2, 16000, format='WAV')
+        self.functions['_generate_tts_segment'] = generate
+        paths = self.functions['generate_tts']([self.segment], 'si', self.folder.name,
+            voice='si-LK-SameeraNeural', natural_rate=True)
+        recovered = [row for row in requests if row[0] != text]
+        self.assertEqual(' '.join(row[0] for row in recovered), text)
+        self.assertTrue(all(row[1:] == ('si-LK-SameeraNeural', '+0%') for row in recovered))
+        self.assertGreater(sf.info(paths[0]).frames, 0)
+
     def test_vietnamese_chunk_retry_preserves_every_word(self):
         text = 'Không mở van 2 trước khi dừng máy.'
         self.segment['text'] = text
