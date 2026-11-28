@@ -130,6 +130,7 @@ class GpuClient:
                         finally:
                             temporary.unlink(missing_ok=True)
                     emit("gpu_worker_complete", gpu=result["gpu"], metrics=result.get("metrics", {}),
+                         preinstalled=result.get("preinstalled", False), model_cache=result.get("model_cache", {}),
                          elapsed_seconds=self.clock() - start)
                     break
                 if result.get("instance_state") == "terminated":

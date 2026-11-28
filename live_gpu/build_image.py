@@ -20,10 +20,10 @@ def build(args):
     script='''#!/bin/bash
 set -eo pipefail
 exec > >(tee /dev/console) 2>&1
-curl -fsSL -X PUT --data '{"stage":"bootstrap"}' REPORT
-systemd-run --unit=image-builder-expiry --on-active=25m /usr/sbin/shutdown -h now
+systemd-run --unit=image-builder-expiry --on-active=25m /usr/sbin/shutdown -h now || shutdown -h +25
 trap '/usr/sbin/shutdown -h now' EXIT
-curl -fsSL SETUP -o /tmp/image-setup.py
+curl -fsSL --connect-timeout 15 --max-time 60 -X PUT --data '{"stage":"bootstrap"}' REPORT
+curl -fsSL --connect-timeout 15 --max-time 180 SETUP -o /tmp/image-setup.py
 PY=/opt/pytorch/bin/python
 if [ ! -x "$PY" ]; then PY=/opt/conda/envs/pytorch/bin/python; fi
 if [ ! -x "$PY" ]; then PY=/usr/bin/python3; fi
@@ -34,23 +34,13 @@ rm -f /tmp/image-setup.py
 '''.replace('SETUP',shlex.quote(signed('setup.py'))).replace('REPORT',shlex.quote(signed('report.json','put_object')))
     tags=[{'Key':'Service','Value':'sonitranslate-image-builder-v1'}]
     iid=None
-    budget_key=None;reservation=None
-    if args.instance_type == 'g4dn.xlarge':
-        # Operator-driven image baking uses the same budget as live rentals.
-        import os
-        os.environ['GPU_BUCKET']=args.bucket
-        import broker
-        broker.BUCKET=args.bucket
-        reservation=uuid.uuid4().hex;budget_key=broker.reserve_budget(reservation)
     try:
-        r=ec2.run_instances(ImageId=args.ami,InstanceType=args.instance_type,MinCount=1,MaxCount=1,UserData=script,
+        r=ec2.run_instances(ImageId=args.ami,InstanceType='m5.xlarge',MinCount=1,MaxCount=1,UserData=script,
             NetworkInterfaces=[{'DeviceIndex':0,'SubnetId':args.subnet,'Groups':[args.security_group],'AssociatePublicIpAddress':True,'DeleteOnTermination':True}],
             BlockDeviceMappings=[{'DeviceName':'/dev/sda1','Ebs':{'VolumeSize':40,'VolumeType':'gp3','Encrypted':True,'DeleteOnTermination':True}}],
             MetadataOptions={'HttpTokens':'required','HttpPutResponseHopLimit':1},InstanceInitiatedShutdownBehavior='stop',
             TagSpecifications=[{'ResourceType':kind,'Tags':tags} for kind in ('instance','volume')])
         iid=r['Instances'][0]['InstanceId']
-        if budget_key:
-            ledger=broker.read_json(budget_key);ledger['reservations'][reservation]['instance_id']=iid;broker.put_json(budget_key,ledger)
         Path(args.output).write_text(json.dumps({'builder':iid,'prefix':prefix,'state':'building'}));deadline=time.monotonic()+25*60
         report={}
         while time.monotonic()<deadline:
@@ -64,7 +54,7 @@ rm -f /tmp/image-setup.py
         assert state=='stopped' and report.get('sanitized') and report.get('stage')=='complete','Image is not safely ready to capture'
         image=ec2.create_image(InstanceId=iid,Name='sonitranslate-preinstalled-'+str(int(time.time())),NoReboot=True,TagSpecifications=[{'ResourceType':'image','Tags':tags}])['ImageId']
         # Image capture has a separate finite timeout; no builder compute accrues while stopped.
-        for _ in range(90):
+        for _ in range(180):
             status=ec2.describe_images(ImageIds=[image])['Images'][0]['State']
             if status=='available':break
             if status=='failed':raise RuntimeError('Image creation failed')
@@ -85,4 +75,4 @@ rm -f /tmp/image-setup.py
 if __name__=='__main__':
     p=argparse.ArgumentParser()
     for key in ('account','bucket','ami','subnet','security-group','output'):p.add_argument('--'+key,required=True)
-    p.add_argument('--region',default='us-west-2');p.add_argument('--instance-type',choices=['m5.xlarge','g4dn.xlarge'],default='m5.xlarge');build(p.parse_args())
+    p.add_argument('--region',default='us-west-2');build(p.parse_args())

@@ -121,6 +121,9 @@ def main(config_path):
                 artifacts.append("background.wav")
             report["artifacts"] = artifacts
             report["model"] = cfg["model"]
+            import translate_audio as runtime
+            report["model_cache"] = {name: getattr(runtime, name).cache_info()._asdict()
+                for name in ("_warm_whisper", "_warm_align", "_warm_demucs")}
         report.update(status="complete", elapsed_seconds=time.time() - report["started_epoch"])
         publish("complete")
     except BaseException as error:

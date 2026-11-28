@@ -53,7 +53,7 @@ def analyse(root, application_root):
         jobs.append({'part':j['part'],'job_id':j['id'],'status':j['status'],'completed_languages':len(list(filter(None,j['completed_langs'].split(',')))),'failed_languages':j['failed_langs'],
             'started_epoch':timestamp(j['started_at']),'finished_epoch':timestamp(j['finished_at']),'worker_wall_seconds':j['worker_wall_seconds'],
             'gpu_instance_id':launch.get('instance_id'),'warm_reused':launch.get('warm_reused',False),'gpu_launch_epoch':launch.get('epoch'),'gpu_finished_epoch':worker.get('epoch'),'gpu_release_epoch':release.get('epoch'),
-            'gpu_slot_wait_seconds':j['gpu_slot_wait_seconds'],'gpu_metrics':worker.get('metrics',{}),
+            'gpu_slot_wait_seconds':j['gpu_slot_wait_seconds'],'gpu_metrics':worker.get('metrics',{}),'preinstalled':worker.get('preinstalled',False),'model_cache':worker.get('model_cache',{}),
             'gpu_estimate_usd':j.get('gpu_estimated_cost'),'gemini_estimate_usd':cost,'unpriced_requests':unpriced,
             'exact_audio_durations':all(v['exact'] for v in j['audio_validation']),'max_tempo':j['max_tempo'],'subtitle_validation':subtitle})
     start=min(j['submitted_epoch'] for j in state['jobs']);finish=max(j['finished_epoch'] for j in jobs)
@@ -66,7 +66,7 @@ def analyse(root, application_root):
         'sampled_peak_memory_bytes':max(r['memory_current_bytes'] for r in samples),'minimum_host_available_memory_bytes':min(r['host_memory_available_bytes'] for r in samples),
         'maximum_recorded_oom_kills':max(r['memory_events'].get('oom_kill',0) for r in samples),
         'mean_sampled_cpu_percent_two_cores':sum(r.get('cpu_percent_of_two_cores',0) for r in samples[1:])/max(1,len(samples)-1),
-        'resource_samples':len(samples),'energy_measured':False,'single_gpu_per_video':True,'same_warm_rental_shared':bool(first['gpu_instance_id']) and first['gpu_instance_id']==second['gpu_instance_id'] and second['warm_reused'],
+        'resource_samples':len(samples),'energy_measured':False,'gpu_slot_limit':1,'distinct_gpu_instances':len({j['gpu_instance_id'] for j in jobs if j['gpu_instance_id']}),'same_warm_rental_shared':bool(first['gpu_instance_id']) and first['gpu_instance_id']==second['gpu_instance_id'] and second['warm_reused'],
         'accepted':state['accepted'] and all(all(v['passed'] for v in j['subtitle_validation']) and not j['unpriced_requests'] for j in jobs)}
     (root/'analysis.json').write_text(json.dumps(result,indent=2));return result
 

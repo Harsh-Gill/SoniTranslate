@@ -60,6 +60,12 @@ def lease_for(token, prefix):
 def reap():
     expired = [i["InstanceId"] for i in instances()
                if time.time() - i["LaunchTime"].timestamp() > TTL]
+    pool = read_json("control/warm.json", {})
+    if pool and not pool.get("active_token"):
+        report = read_json("pools/"+pool["pool_token"]+"/report.json", {})
+        if report.get("status") == "stopped" and any(i["InstanceId"] == pool["instance_id"] for i in instances()):
+            expired.append(pool["instance_id"])
+    expired = list(set(expired))
     if expired:
         ec2.terminate_instances(InstanceIds=expired, Force=True, SkipOsShutdown=True)
     settle_budget()

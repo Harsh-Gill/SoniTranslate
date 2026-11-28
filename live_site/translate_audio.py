@@ -141,7 +141,7 @@ def transcribe(
 
     compute_type = "float16" if device == "cuda" else "int8"
 
-    model = (_warm_whisper if os.environ.get("SONITRANSLATE_WARM_WORKER") == "1" else whisperx.load_model)(
+    model = (_warm_whisper if os.environ.get("SONITRANSLATE_WARM_WORKER") == "1" and source_lang else whisperx.load_model)(
         model_name,
         device,
         compute_type=compute_type,

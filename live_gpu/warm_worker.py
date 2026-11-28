@@ -1,5 +1,7 @@
 """One bounded, outbound-only process executes signed jobs serially."""
 import json
+import os
+import subprocess
 from pathlib import Path
 import shutil
 import sys
@@ -29,5 +31,9 @@ def run(path):
         else:publish('idle' if last else 'starting')
         time.sleep(3)
     publish('stopped')
+    # Cached CUDA runtimes may retain native threads at interpreter exit.
+    # All artifact/report PUTs have completed; terminate without those destructors.
+    subprocess.run(['/usr/sbin/shutdown','-h','now'], check=False)
+    os._exit(0)
 
 if __name__=='__main__':run(sys.argv[1])

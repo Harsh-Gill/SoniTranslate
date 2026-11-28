@@ -180,6 +180,30 @@ class BrokerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'Monthly GPU'):b.reserve_budget('a'*32)
         put.assert_not_called()
 
+    def test_budget_settles_from_aws_termination_time(self):
+        import datetime
+        b=self.broker
+        start=datetime.datetime(2026,11,28,10,0,tzinfo=datetime.timezone.utc).timestamp()
+        ledger={'baseline_usd':0,'reservations':{'a'*32:{'instance_id':'i-finished','epoch':start,'reserved_usd':.263,'hourly_usd':.526}}}
+        b.ec2.describe_instances.return_value={'Reservations':[{'Instances':[{'State':{'Name':'terminated'},'StateTransitionReason':'User initiated (2026-11-28 10:02:00 GMT)'}]}]}
+        with patch.object(b,'read_json',return_value=ledger),patch.object(b,'put_json') as put:
+            b.settle_budget()
+        value=ledger['reservations']['a'*32]
+        self.assertTrue(value['settled']);self.assertAlmostEqual(value['reserved_usd'],120/3600*.526)
+        put.assert_called_once()
+
+    def test_reaper_terminates_idle_stopped_pool_before_hard_expiry(self):
+        import datetime
+        b=self.broker
+        owned={'InstanceId':'i-idle','LaunchTime':datetime.datetime.now(datetime.timezone.utc)}
+        def read(key, default=None):
+            if key=='control/warm.json':return {'active_token':None,'pool_token':'a'*32,'instance_id':'i-idle'}
+            if key.endswith('report.json'):return {'status':'stopped'}
+            return default
+        with patch.object(b,'instances',return_value=[owned]),patch.object(b,'read_json',side_effect=read),patch.object(b,'settle_budget'):
+            b.reap()
+        b.ec2.terminate_instances.assert_called_once_with(InstanceIds=['i-idle'],Force=True,SkipOsShutdown=True)
+
     def test_missing_lease_is_recovered_from_instance_tags_before_cleanup(self):
         import datetime
         b = self.broker
