@@ -54,7 +54,7 @@ class GpuClient:
     def close(self, token):
         for _ in range(60):
             result = self.call("close", token)
-            if result["terminated"]:
+            if result["terminated"] or result.get("compute_stopped"):
                 emit("gpu_cleanup", **result)
                 return result
             self.sleep(2)

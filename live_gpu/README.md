@@ -13,7 +13,9 @@ Deploy in the already selected personal account and Oregon region:
 - One outbound-only security group with no inbound rules or SSH key pair on GPU workers.
 - A five-minute EventBridge expiry sweep. Workers also have a 25-minute local shutdown timer, terminate-on-shutdown, and delete-on-termination encrypted EBS volumes.
 
-The broker allows one service GPU at a time and eight launch attempts per UTC day. It accepts no instance type, arbitrary command, inbound rule, IAM role or worker URL supplied by the site. The worker receives job-specific signed URLs and no IAM instance role or Gemini/Edge credentials. The broker recovers a missing lease record from resource tags before cleanup; it does not claim termination while an owned instance remains running.
+The broker allows one pending/running/stopped service rental at a time and eight launch attempts per UTC day. It accepts no instance type, arbitrary command, inbound rule, IAM role or worker URL supplied by the site. The worker receives job-specific signed URLs and no IAM instance role or Gemini/Edge credentials. The broker recovers a missing lease record from resource tags before cleanup; it does not claim termination while an owned instance remains running.
+
+AWS `shutting-down` workers no longer incur instance compute charges and do not block the next rental. Cleanup reports `termination_pending` separately from confirmed termination, retains the artifact prefix until confirmation or its one-day expiration, and continues forced expiry sweeps. See the [AWS lifecycle documentation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html).
 
 The service access key is durable and must be protected and rotated/revoked by the operator. The GPU instance is temporary; the broker, role, service identity, bucket, security group, expiry rule and logs persist for future runs. Storage, logs, network and Lambda costs are separate from GPU compute. The configured compute-rate estimate is not an invoice.
 

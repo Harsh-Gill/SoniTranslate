@@ -100,7 +100,7 @@ def handler(event, context):
         own = instances(token, include_terminated=True)
         if own:
             return {"status": "launched", "instance_id": own[0]["InstanceId"]}
-        active = instances()
+        active = [i for i in instances() if i["State"]["Name"] != "shutting-down"]
         if active:
             return {"status": "busy"}
         options = read_json(prefix + "options.json")
@@ -172,9 +172,11 @@ export LD_LIBRARY_PATH="$("$PY" -c 'import glob,sys; print(":".join(glob.glob(sy
     if op == "close":
         lease = lease_for(token, prefix)
         terminated = True
+        compute_stopped = True
         if lease:
             found = ec2.describe_instances(InstanceIds=[lease["instance_id"]])["Reservations"][0]["Instances"][0]
             terminated = found["State"]["Name"] == "terminated"
+            compute_stopped = found["State"]["Name"] in ("shutting-down", "terminated")
             if not terminated:
                 ec2.terminate_instances(InstanceIds=[lease["instance_id"]], Force=True, SkipOsShutdown=True)
             elapsed = max(60, time.time() - lease["requested_epoch"])
@@ -185,6 +187,7 @@ export LD_LIBRARY_PATH="$("$PY" -c 'import glob,sys; print(":".join(glob.glob(sy
                 keys = [{"Key": x["Key"]} for x in page.get("Contents", [])]
                 if keys:
                     s3.delete_objects(Bucket=BUCKET, Delete={"Objects": keys})
-        return {"terminated": terminated, "lease_seconds_observed": elapsed,
+        return {"terminated": terminated, "compute_stopped": compute_stopped,
+                "termination_pending": compute_stopped and not terminated, "lease_seconds_observed": elapsed,
                 "estimated_compute_usd": (elapsed / 3600 * float(os.environ.get("GPU_HOURLY_USD", ".526"))) if elapsed is not None else None}
     raise ValueError("Unsupported broker operation")

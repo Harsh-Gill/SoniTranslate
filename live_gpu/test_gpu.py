@@ -69,6 +69,15 @@ class ClientTests(unittest.TestCase):
                 self.client().run(self.source, self.root, self.options)
         self.assertEqual([row["op"] for row in self.calls], ["prepare", "close"])
 
+    def test_released_compute_does_not_claim_final_termination(self):
+        client = self.client()
+        client.call = Mock(return_value={"terminated": False, "compute_stopped": True,
+            "termination_pending": True})
+        result = client.close("d" * 32)
+        self.assertTrue(result["termination_pending"])
+        self.assertFalse(result["terminated"])
+        self.assertEqual(client.call.call_count, 1)
+
     def test_disabled_configuration_preserves_cpu_and_supplied_srt_path(self):
         with patch.object(gpu_client, "configuration", return_value=None):
             self.assertIsNone(gpu_client.preprocess("missing", "missing", "base", "en", True, True, 1000))
@@ -96,7 +105,7 @@ class BrokerTests(unittest.TestCase):
                 self.broker.validate_options(options)
 
     def test_active_rental_blocks_second_launch(self):
-        with patch.object(self.broker, "reap"), patch.object(self.broker, "instances", side_effect=lambda token=None, **kwargs: [] if token else [{"InstanceId": "i-existing", "Tags": []}]):
+        with patch.object(self.broker, "reap"), patch.object(self.broker, "instances", side_effect=lambda token=None, **kwargs: [] if token else [{"InstanceId": "i-existing", "Tags": [], "State": {"Name":"running"}}]):
             self.assertEqual(self.broker.handler({"op": "launch", "token": "a" * 32}, None), {"status": "busy"})
         self.broker.ec2.run_instances.assert_not_called()
 
