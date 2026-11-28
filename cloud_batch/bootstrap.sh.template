@@ -1,0 +1,16 @@
+#!/bin/bash
+set -eo pipefail
+systemd-run --unit=marinepals-benchmark-expiry --on-active=25m /usr/sbin/shutdown -h now || shutdown -h +25
+trap '/usr/sbin/shutdown -h now' EXIT
+install -d -m 700 /opt/mp-benchmark
+printf '%s' 'CONFIG_B64' | base64 -d > /opt/mp-benchmark/config.json
+chmod 600 /opt/mp-benchmark/config.json
+curl --connect-timeout 15 --max-time 120 -fsSL 'WORKER_URL' -o /opt/mp-benchmark/worker.py
+PY=/opt/pytorch/bin/python
+if [ ! -x "$PY" ]; then PY=/opt/conda/envs/pytorch/bin/python; fi
+if [ ! -x "$PY" ]; then PY=/usr/bin/python3; fi
+ACTIVATE="$(dirname "$PY")/activate"
+if [ -f "$ACTIVATE" ]; then source "$ACTIVATE"; fi
+export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=60
+export LD_LIBRARY_PATH="$("$PY" -c 'import glob; print(":".join(glob.glob("/opt/pytorch/lib/python*/site-packages/nvidia/*/lib")+glob.glob("/opt/pytorch/lib/python*/site-packages/torch/lib")))'):${LD_LIBRARY_PATH:-}"
+"$PY" -u /opt/mp-benchmark/worker.py /opt/mp-benchmark/config.json 2>&1 | tee /var/log/mp-benchmark.log /dev/console

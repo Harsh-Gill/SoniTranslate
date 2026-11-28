@@ -215,3 +215,6 @@ pdf_images/
 
 *.mp3
 *.mp4
+# Private batch media, transcripts, signed URLs and runtime state
+runs/
+cloud_batch/__pycache__/
