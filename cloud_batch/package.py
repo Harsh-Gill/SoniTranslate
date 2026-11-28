@@ -11,11 +11,15 @@ async def course(video):
  part=video['part'];folder=ROOT/f'Part{part}';archive=ROOT/f'Ship_to_Ship_Part{part}_22Languages.zip'
  if archive.exists() and (folder/'release.json').exists():return
  base=folder/'.compressed-video.mp4';started=time.time()
+ if base.exists():
+  try:await probe(base)
+  except Exception:base.unlink()
  if not base.exists():
   await command('ffmpeg','-v','error','-y','-i',video['source'],'-map','0:v:0','-an','-c:v','libx264','-threads','2','-preset','veryfast','-crf','26','-pix_fmt','yuv420p','-movflags','+faststart',base)
   if base.stat().st_size>Path(video['source']).stat().st_size:
    await command('ffmpeg','-v','error','-y','-i',video['source'],'-map','0:v:0','-an','-c:v','copy','-movflags','+faststart',base)
   (folder/'compression.json').write_text(json.dumps({'seconds':time.time()-started,'source_bytes':Path(video['source']).stat().st_size,'video_only_bytes':base.stat().st_size,'profile':'libx264 veryfast CRF26; original video stream retained if encode larger'},indent=2))
+ if not (folder/'compression.json').exists():(folder/'compression.json').write_text(json.dumps({'seconds':None,'resumed_prepared_video':True,'source_bytes':Path(video['source']).stat().st_size,'video_only_bytes':base.stat().st_size,'profile':'libx264 veryfast CRF26; resumed from interrupted packaging client'},indent=2))
  print('BASE_VIDEO_READY',part,base.stat().st_size,flush=True)
  reports={};pending=set(INPUTS['languages'])
  while pending:
@@ -24,7 +28,8 @@ async def course(video):
    if not validation.exists():continue
    report=json.loads(validation.read_text());assert report['exact_duration_match'] and report['maximum_tempo_factor']<=1.5
    target=folder/f'{lang}.mp4'
-   await command('ffmpeg','-v','error','-y','-i',base,'-i',folder/f'{lang}.mp3','-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','aac','-b:a','96k','-af','apad','-t',f"{video['duration_ms']/1000:.3f}",'-movflags','+faststart',target)
+   if not target.exists() or target.stat().st_mtime<(folder/f'{lang}.mp3').stat().st_mtime:
+    await command('ffmpeg','-v','error','-y','-i',base,'-i',folder/f'{lang}.mp3','-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','aac','-b:a','96k','-af','apad','-t',f"{video['duration_ms']/1000:.3f}",'-movflags','+faststart',target)
    info=await probe(target);streams={s['codec_type']:float(s['duration']) for s in info['streams']};difference=abs(streams['audio']-streams['video']);assert difference<=.045,(lang,streams)
    assert abs(float(info['format']['duration'])-video['duration_ms']/1000)<=.045
    reports[lang]={**report,'video_stream_duration_seconds':streams['video'],'audio_stream_duration_seconds':streams['audio'],'mp4_duration_difference_ms':difference*1000,'mp4_bytes':target.stat().st_size};pending.remove(lang);print('VIDEO_READY',part,lang,flush=True)

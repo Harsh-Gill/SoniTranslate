@@ -34,4 +34,24 @@ The Bengali default is Bengali (Bangladesh). Vietnamese may use the locally inst
 
 Run directories contain private transcripts, expiring signed URLs and media. They are deliverables/runtime state and must not be committed.
 
-Gemini requests must originate from a provider-supported location. A regional API rejection stops language processing and retains GPU outputs for reuse; it does not trigger a different provider or an unapproved credential relay. This batch has not yet been accepted end-to-end while its Gemini region issue remains unresolved.
+Gemini requests must originate from a provider-supported location. A regional API rejection stops language processing and retains GPU outputs for reuse; it does not trigger a different provider or an unapproved credential relay. 
+
+## Optional private Oregon Gemini relay
+
+Only after the account owner explicitly authorizes sending the Gemini key and transcript through this execution path:
+
+```sh
+python cloud_batch/relay.py setup runs/my-lowercase-unique-run
+# Set GEMINI_RELAY_FUNCTION to the function name printed above.
+python cloud_batch/translate.py runs/my-lowercase-unique-run
+# After all language calls finish:
+python cloud_batch/relay.py cleanup runs/my-lowercase-unique-run
+```
+
+The relay has no public endpoint, event trigger, logging permissions or AWS permission policies. It makes only Gemini 2.5 Flash requests. The existing local key is sent over authenticated Lambda invocation and used only in function memory, never embedded in source, environment settings, GPU user data, or committed state. Cleanup verifies that both function and role are deleted. Do not change the configured Gemini model while using this fixed-model relay.
+
+`TTS_CONCURRENCY` defaults to 10 and is bounded between 1 and 20. The two-course run increased it to 20 after observing successful service responses. Repeated requests use per-run speech caches; completed validation markers are reused rather than regenerating accepted outputs.
+
+Numeric validation compares explicit source digit values after normalizing native-script digits, allowing natural word-to-digit conversions such as “four” to “4”. It does not require all languages to preserve English word order or use ASCII digits. Regression tests cover this and the rejected 2.26× overrun.
+
+The legacy web app already shares preprocessing, but loops through languages and speech clips serially. Integrating the opt-in runner into that web app or a persistent CPU queue is a separate deployment; this source addition does not deploy or replace the current app.
