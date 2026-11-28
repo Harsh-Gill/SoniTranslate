@@ -1,5 +1,6 @@
 """Outbound-only, short-lived worker using the same deployed preprocessing functions."""
 import json
+import concurrent.futures
 import os
 import re
 from pathlib import Path
@@ -37,6 +38,22 @@ def main(config_path):
         report["gpu"] = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], text=True).strip()
         publish("gpu_ready")
+        # Read immutable CUDA libraries while apt/pip run. This overlaps lazy EBS
+        # snapshot reads with setup instead of paying them serially at import.
+        prefetch_pool = None
+        prefetch_futures = []
+        if cfg["task"] == "preprocess":
+            import glob
+            paths = set()
+            for pattern in ("torch/lib/*.so*", "nvidia/*/lib/*.so*"):
+                paths.update(Path(p).resolve() for p in glob.glob(
+                    str(Path(sys.prefix) / "lib/python*/site-packages" / pattern)))
+            def warm_library(path):
+                with path.open("rb") as stream:
+                    while stream.read(1024 * 1024):
+                        pass
+            prefetch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
+            prefetch_futures = [prefetch_pool.submit(warm_library, p) for p in paths if p.is_file()]
         if shutil.which("ffmpeg") is None:
             subprocess.run(["apt-get", "update", "-qq"], check=True)
             subprocess.run(["apt-get", "install", "--no-install-recommends", "-y", "-qq", "ffmpeg"], check=True)
@@ -63,6 +80,14 @@ def main(config_path):
                 "demucs==4.0.1", "edge-tts==7.3.1", "faster-whisper==1.2.1", "pyannote.audio==4.0.4",
                 "torch==2.8.0", "torchaudio==2.8.0", "nest-asyncio", "deep-translator",
                 "soundfile", "pydub", "numpy", "tqdm", "requests"], check=True))
+            if prefetch_pool is not None:
+                wait_started = time.perf_counter()
+                concurrent.futures.wait(prefetch_futures, timeout=30)
+                report["metrics"]["prefetch_wait"] = time.perf_counter() - wait_started
+                report["prefetch"] = {"libraries": len(prefetch_futures),
+                    "completed": sum(f.done() and f.exception() is None for f in prefetch_futures),
+                    "overlapped_with_setup": True}
+                prefetch_pool.shutdown(wait=False)
             def load_runtime():
                 import torch
                 torch.set_num_threads(4)
