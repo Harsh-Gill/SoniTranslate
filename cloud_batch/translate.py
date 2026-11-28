@@ -63,8 +63,19 @@ class Batch:
    out,err=await p.communicate(input)
    if p.returncode:raise RuntimeError('Media command failed: '+err.decode(errors='replace')[-450:])
    return out
+ def record_api_usage(self,cache,body=None):
+  cache=Path(cache).resolve()
+  key=str(cache.relative_to(self.root));folder=cache.parent/'.api-usage';path=folder/(cache.name+'.usage.json')
+  records=json.loads(path.read_text()) if path.exists() else []
+  if body is not None:
+   metadata=body.get('usageMetadata')
+   counts={name:metadata[name] for name in ['promptTokenCount','candidatesTokenCount','thoughtsTokenCount','cachedContentTokenCount','toolUsePromptTokenCount','totalTokenCount'] if isinstance(metadata,dict) and isinstance(metadata.get(name),int)}
+   records.append({'requested_model':MODEL,'returned_model':body.get('modelVersion'),'response_id':body.get('responseId'),'recorded_epoch':time.time(),'metadata_available':isinstance(metadata,dict),'tokens':counts})
+   folder.mkdir(exist_ok=True);path.write_text(json.dumps(records,indent=2))
+  self.state.setdefault('api_usage',{})[key]={'metadata_available':bool(records) and all(x['metadata_available'] for x in records),'requests':records}
  async def gemini(self,prompt,cache):
-  if cache.exists():return json.loads(cache.read_text())
+  if cache.exists():
+   self.record_api_usage(cache);return json.loads(cache.read_text())
   async with self.api:
    start=time.time()
    for attempt in range(5):
@@ -78,9 +89,11 @@ class Batch:
      else:
       response=requests.post(f'https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent',headers={'x-goog-api-key':self.key},timeout=150,json=payload);status=response.status_code;body=response.json()
      if status!=200:raise RuntimeError(f'Gemini HTTP {status}: '+body.get('error',{}).get('message','')[:200])
-     content=body['candidates'][0]['content']['parts'];return json.loads(''.join(p.get('text','') for p in content if not p.get('thought')))
+     return body
     try:
-     result=await asyncio.to_thread(call);cache.write_text(json.dumps(result,ensure_ascii=False));self.event('gemini_call',seconds=round(time.time()-start,3),cache=cache.name);return result
+     body=await asyncio.to_thread(call);self.record_api_usage(cache,body)
+     content=body['candidates'][0]['content']['parts'];result=json.loads(''.join(p.get('text','') for p in content if not p.get('thought')))
+     cache.write_text(json.dumps(result,ensure_ascii=False));self.event('gemini_call',seconds=round(time.time()-start,3),cache=cache.name);return result
     except Exception as exc:
      if attempt==4:raise
      self.event('gemini_retry',attempt=attempt+1,error=str(exc)[:220]);await asyncio.sleep(min(30,2**(attempt+1)))

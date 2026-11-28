@@ -54,4 +54,8 @@ The relay has no public endpoint, event trigger, logging permissions or AWS perm
 
 Numeric validation compares explicit source digit values after normalizing native-script digits, allowing natural word-to-digit conversions such as “four” to “4”. It does not require all languages to preserve English word order or use ASCII digits. Regression tests cover this and the rejected 2.26× overrun.
 
-The legacy web app already shares preprocessing, but loops through languages and speech clips serially. Integrating the opt-in runner into that web app or a persistent CPU queue is a separate deployment; this source addition does not deploy or replace the current app.
+A read-only production audit on 28 November 2026 confirmed that the live web app already shares preprocessing and has six language workers, six LLM slots and twelve global speech slots, with a 1.5× limit. An earlier sequential-app comparison used a stale local copy and is not a valid description of current production. The live host has two CPU cores and about 8 GB RAM. Integrating the opt-in cloud runner into that app is a separate deployment; this source addition does not deploy or replace the current app.
+
+### Per-request usage accounting
+
+The runner now persists returned token counts and actual model version under `.api-usage/` beside each translation cache and includes them in job state. Billable malformed-response retries are recorded before parsing, and cached responses do not generate or double-count new calls. Old caches without metadata are marked unavailable, never represented as zero cost. API keys and prompt text are not copied into these usage records. Invoice totals, tax, account credits and model-price changes still require separate reconciliation.
