@@ -1,0 +1,141 @@
+--- a/translate_audio.py
++++ b/translate_audio.py
+@@ -16,4 +16,5 @@
+ """
+ 
++from job_metrics import tempo as _metric_tempo, phase as _metric_phase, submit_traced as _metric_submit, metered_post as _metric_post
+ import argparse
+ import asyncio
+@@ -88,4 +89,5 @@
+ 
+ 
++@_metric_phase('audio_extract')
+ def extract_audio(input_file: str, output_wav: str):
+     """Extract/convert any media file to 16-bit 44.1kHz stereo WAV via ffmpeg."""
+@@ -100,4 +102,5 @@
+ # ─── Transcription ──────────────────────────────────────────────────────────
+ 
++@_metric_phase('transcription')
+ def transcribe(
+     audio_wav: str,
+@@ -263,4 +266,5 @@
+ # ─── Diarization ────────────────────────────────────────────────────────────
+ 
++@_metric_phase('diarization')
+ def diarize(
+     audio_wav: str,
+@@ -601,5 +605,5 @@
+                                    "json_schema":{"name":"translation_segments","strict":True,"schema":schema}},
+                                    reasoning_effort=effort)
+-                response = requests.post(endpoint,
++                response = _metric_post(requests.post,endpoint,
+                     headers=headers, json=payload,
+                     timeout=(10,90))
+@@ -668,9 +672,10 @@
+     result = {}
+     with ThreadPoolExecutor(max_workers=min(3,len(batches))) as pool:
+-        for output in pool.map(run,batches):
+-            result.update(output)
++        for future in [_metric_submit(pool,run,batch) for batch in batches]:
++            result.update(future.result())
+     return result
+ 
+ 
++@_metric_phase('translation')
+ def translate_segments_openrouter(
+     segments: list[dict], target_lang: str, source_lang: str | None = None,
+@@ -688,4 +693,5 @@
+ # ─── Text-to-Speech ─────────────────────────────────────────────────────────
+ 
++@_metric_phase('speaker_genders')
+ def detect_speaker_genders(
+     audio_wav: str,
+@@ -972,4 +978,5 @@
+ 
+ 
++@_metric_phase('rephrasing')
+ def compress_overlong_segments(
+     segments: list[dict], target_lang: str, api_key: str,
+@@ -1052,4 +1059,5 @@
+ 
+ 
++@_metric_phase('speech_synthesis')
+ def generate_tts(
+     segments: list[dict],
+@@ -1174,4 +1182,5 @@
+ 
+ 
++@_metric_phase('assembly')
+ def assemble_audio(
+     segments: list[dict],
+@@ -1270,4 +1279,5 @@
+ 
+ 
++@_metric_tempo
+ def _speed_up_audio(audio_seg: AudioSegment, factor: float) -> AudioSegment:
+     """Speed up audio by factor using ffmpeg atempo filter."""
+@@ -1298,4 +1308,5 @@
+ # ─── Vocal Separation ───────────────────────────────────────────────────────
+ 
++@_metric_phase('voice_separation')
+ def separate_vocals(
+     audio_wav: str,
+@@ -1412,4 +1423,5 @@
+ 
+ 
++@_metric_phase('subtitle_export')
+ def export_srt(
+     segments: list[dict],
+@@ -1428,4 +1440,5 @@
+ # ─── Duration Enforcement ───────────────────────────────────────────────────
+ 
++@_metric_phase('duration_enforcement')
+ def enforce_duration(audio_path: str, target_ms: int):
+     """
+@@ -1455,4 +1468,5 @@
+ # ─── Mix with Original ──────────────────────────────────────────────────────
+ 
++@_metric_phase('mix_and_encode')
+ def mix_audio(
+     original_wav: str,
+@@ -1613,4 +1627,5 @@
+ 
+ 
++@_metric_phase('language_total',language_arg='target_lang')
+ def translate_from_preprocessed(
+     preprocessed: dict,
+--- a/webapp/main.py
++++ b/webapp/main.py
+@@ -50,4 +50,5 @@
+ # Add parent dir to path so we can import translate_audio
+ sys.path.insert(0, str(PARENT_DIR))
++from job_metrics import trace_job as _trace_job, submit_traced as _metric_submit
+ 
+ from translate_audio import preprocess_audio, translate_from_preprocessed
+@@ -245,4 +246,5 @@
+ 
+ 
++@_trace_job
+ def process_job(job_id: str):
+     """Run the translation pipeline in a background thread."""
+@@ -395,5 +397,5 @@
+             lang=next(remaining,None)
+             if lang is not None:
+-                pending[LANGUAGE_POOL.submit(run_language,lang)]=lang
++                pending[_metric_submit(LANGUAGE_POOL,run_language,lang)]=lang
+         for _ in range(min(6,len(target_langs))):
+             schedule_next()
+--- a/webapp/optimise.py
++++ b/webapp/optimise.py
+@@ -14,4 +14,5 @@
+ """
+ 
++from job_metrics import phase as _metric_phase
+ import json
+ import shutil
+@@ -94,4 +95,5 @@
+ 
+ 
++@_metric_phase('media_optimisation')
+ def optimise_media(
+     input_path: str | Path,
