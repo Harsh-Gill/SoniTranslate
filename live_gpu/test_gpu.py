@@ -1,0 +1,143 @@
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "live_site"))
+import gpu_client
+
+
+class ClientTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / "source.wav"
+        self.source.write_bytes(b"source")
+        self.options = dict(task="preprocess", model="base", source_lang="en",
+                            duration_ms=1000, transcribe=True, separate=False)
+        self.calls = []
+
+    def client(self, fail_worker=False):
+        def invoke(**kwargs):
+            request = json.loads(kwargs["Payload"])
+            self.calls.append(request)
+            op = request["op"]
+            if op == "prepare":
+                result = {"upload_url": "https://example.invalid/upload"}
+            elif op == "launch":
+                result = {"status": "launched"}
+            elif op == "poll":
+                result = ({"status": "failed", "stage": "failed", "error_type": "ModelError"} if fail_worker else
+                    {"status": "complete", "stage": "complete", "gpu": "NVIDIA T4",
+                     "result_urls": {"transcript.json": "https://example.invalid/result"}})
+            else:
+                result = {"terminated": True, "lease_seconds_observed": 60, "estimated_compute_usd": .0087667}
+            return {"Payload": io.BytesIO(json.dumps(result).encode())}
+        return gpu_client.GpuClient({"function": "private-broker"}, invoke=invoke, sleep=lambda value: None)
+
+    def test_downloaded_results_are_bound_to_a_verified_gpu_and_cleanup(self):
+        download = Mock()
+        download.__enter__ = Mock(return_value=download)
+        download.__exit__ = Mock(return_value=False)
+        download.iter_content.return_value = [b'{"segments":[]}']
+        with patch.object(gpu_client.requests, "put", return_value=Mock()), patch.object(gpu_client.requests, "get", return_value=download):
+            result = self.client().run(self.source, self.root, self.options)
+        self.assertEqual(result["gpu"], "NVIDIA T4")
+        self.assertEqual(self.calls[-1]["op"], "close")
+        self.assertEqual(len({row["token"] for row in self.calls}), 1)
+        self.assertTrue(result["lease"]["terminated"])
+        self.assertTrue((self.root / "transcript.json").exists())
+
+    def test_worker_failure_releases_rental_without_cpu_fallback(self):
+        with patch.object(gpu_client.requests, "put", return_value=Mock()):
+            with self.assertRaisesRegex(gpu_client.GpuUnavailable, "ModelError"):
+                self.client(True).run(self.source, self.root, self.options)
+        self.assertEqual(self.calls[-1]["op"], "close")
+        self.assertFalse((self.root / "transcript.json").exists())
+
+    def test_upload_failure_also_cleans_prepared_storage(self):
+        with patch.object(gpu_client.requests, "put", side_effect=ConnectionError("upload")):
+            with self.assertRaises(ConnectionError):
+                self.client().run(self.source, self.root, self.options)
+        self.assertEqual([row["op"] for row in self.calls], ["prepare", "close"])
+
+    def test_disabled_configuration_preserves_cpu_and_supplied_srt_path(self):
+        with patch.object(gpu_client, "configuration", return_value=None):
+            self.assertIsNone(gpu_client.preprocess("missing", "missing", "base", "en", True, True, 1000))
+        with patch.object(gpu_client, "configuration", return_value={"enabled": True}):
+            self.assertIsNone(gpu_client.preprocess("missing", "missing", "base", "en", False, False, 1000))
+
+
+class BrokerTests(unittest.TestCase):
+    def setUp(self):
+        stub = types.SimpleNamespace(client=lambda *args, **kwargs: Mock())
+        spec = importlib.util.spec_from_file_location("tested_gpu_broker", ROOT / "live_gpu/broker.py")
+        self.broker = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"boto3": stub}):
+            spec.loader.exec_module(self.broker)
+
+    def test_invalid_token_never_calls_cloud(self):
+        with self.assertRaises(ValueError):
+            self.broker.handler({"op": "launch", "token": "../control"}, None)
+        self.broker.ec2.run_instances.assert_not_called()
+
+    def test_invalid_model_and_task_are_rejected(self):
+        for options in ({"task": "shell", "duration_ms": 1000}, {"model": "arbitrary", "duration_ms": 1000},
+                        {"source_lang": "en; command", "duration_ms": 1000}):
+            with self.assertRaises(ValueError):
+                self.broker.validate_options(options)
+
+    def test_active_rental_blocks_second_launch(self):
+        with patch.object(self.broker, "reap"), patch.object(self.broker, "instances", side_effect=lambda token=None, **kwargs: [] if token else [{"InstanceId": "i-existing", "Tags": []}]):
+            self.assertEqual(self.broker.handler({"op": "launch", "token": "a" * 32}, None), {"status": "busy"})
+        self.broker.ec2.run_instances.assert_not_called()
+
+    def test_daily_limit_blocks_launch(self):
+        def read(key, default=None):
+            return {"launches": 8} if key.startswith("control/") else {"task": "preprocess"}
+        self.broker.s3.head_object.return_value = {"ContentLength": 10}
+        with patch.object(self.broker, "reap"), patch.object(self.broker, "instances", return_value=[]), patch.object(self.broker, "read_json", side_effect=read):
+            with self.assertRaisesRegex(RuntimeError, "Daily GPU"):
+                self.broker.handler({"op": "launch", "token": "b" * 32}, None)
+        self.broker.ec2.run_instances.assert_not_called()
+
+    def test_worker_has_no_role_inbound_access_or_arbitrary_instance_type(self):
+        def read(key, default=None):
+            return {"launches": 0} if key.startswith("control/") else dict(task="preprocess", model="base", source_lang="en", duration_ms=1000, transcribe=True, separate=True)
+        b = self.broker
+        b.s3.head_object.return_value = {"ContentLength": 10}
+        b.ec2.run_instances.return_value = {"Instances": [{"InstanceId": "i-test"}]}
+        with patch.dict(os.environ, {"GPU_WORKER_KEY": "worker.zip", "GPU_AMI": "ami-test", "GPU_SUBNET": "subnet-test", "GPU_SG": "sg-test"}), patch.object(b, "reap"), patch.object(b, "instances", return_value=[]), patch.object(b, "read_json", side_effect=read), patch.object(b, "put_json"), patch.object(b, "signed", return_value="https://example.invalid/signed"):
+            self.assertEqual(b.handler({"op": "launch", "token": "c" * 32}, None), {"status": "launched", "instance_id": "i-test"})
+        values = b.ec2.run_instances.call_args.kwargs
+        self.assertEqual(values["InstanceType"], "g4dn.xlarge")
+        self.assertEqual(values["MaxCount"], 1)
+        self.assertNotIn("IamInstanceProfile", values)
+        self.assertNotIn("KeyName", values)
+        self.assertEqual(values["MetadataOptions"]["HttpTokens"], "required")
+        self.assertEqual(values["InstanceInitiatedShutdownBehavior"], "terminate")
+        self.assertTrue(values["BlockDeviceMappings"][0]["Ebs"]["DeleteOnTermination"])
+        self.assertIn("--on-active=25m", values["UserData"])
+        self.assertNotIn("gemini_api_key", values["UserData"])
+
+    def test_missing_lease_is_recovered_from_instance_tags_before_cleanup(self):
+        import datetime
+        b = self.broker
+        instance = {"InstanceId": "i-owned", "LaunchTime": datetime.datetime.now(datetime.timezone.utc)}
+        b.ec2.describe_instances.return_value = {"Reservations": [{"Instances": [{"State": {"Name": "running"}}]}]}
+        with patch.object(b, "read_json", return_value=None), patch.object(b, "instances", return_value=[instance]):
+            result = b.handler({"op": "close", "token": "d" * 32}, None)
+        self.assertFalse(result["terminated"])
+        b.ec2.terminate_instances.assert_called_once_with(InstanceIds=["i-owned"])
+
+
+if __name__ == "__main__":
+    unittest.main()

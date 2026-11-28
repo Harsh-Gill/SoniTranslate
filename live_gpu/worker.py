@@ -1,0 +1,94 @@
+"""Outbound-only, short-lived worker using the same deployed preprocessing functions."""
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+
+def main(config_path):
+    os.umask(0o077)
+    cfg = json.loads(Path(config_path).read_text())
+    root = Path("/tmp/sonitranslate-task")
+    root.mkdir(exist_ok=True)
+    report = {"status": "running", "stage": "starting", "started_epoch": time.time(), "metrics": {}}
+
+    def put(url, body):
+        with urllib.request.urlopen(urllib.request.Request(url, data=body, method="PUT"), timeout=180) as response:
+            response.read()
+
+    def publish(stage):
+        report.update(stage=stage, updated_epoch=time.time())
+        put(cfg["report_url"], json.dumps(report).encode())
+
+    def measured(name, action):
+        publish(name)
+        start = time.perf_counter()
+        value = action()
+        report["metrics"][name] = time.perf_counter() - start
+        publish(name + "_finished")
+        return value
+
+    try:
+        report["gpu"] = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], text=True).strip()
+        publish("gpu_ready")
+        if shutil.which("ffmpeg") is None:
+            subprocess.run(["apt-get", "update", "-qq"], check=True)
+            subprocess.run(["apt-get", "install", "-y", "-qq", "ffmpeg"], check=True)
+        source = root / ("input.mp4" if cfg["task"] == "compress" else "input.wav")
+        def download():
+            with urllib.request.urlopen(cfg["input_url"], timeout=180) as response, source.open("wb") as out:
+                shutil.copyfileobj(response, out)
+        measured("input_download", download)
+        if cfg["task"] == "compress":
+            output = root / "video.mp4"
+            duration = str(cfg["duration_ms"] / 1000)
+            measured("nvenc_encode", lambda: subprocess.run([
+                "ffmpeg", "-v", "error", "-y", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+                "-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "26", "-b:v", "0",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-ac", "1",
+                "-t", duration, "-movflags", "+faststart", str(output)], check=True))
+            put(cfg["video_url"], output.read_bytes())
+            report["artifacts"] = ["video.mp4"]
+            report["encoder"] = "h264_nvenc p5 VBR CQ26"
+        else:
+            measured("dependencies", lambda: subprocess.run([
+                sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+                "--upgrade-strategy", "only-if-needed", "whisperx==3.8.2", "transformers==4.57.6",
+                "demucs==4.0.1", "edge-tts==7.3.1", "nest-asyncio", "deep-translator"], check=True))
+            import torch
+            torch.set_num_threads(4)
+            assert torch.cuda.is_available(), "CUDA not available"
+            from translate_audio import transcribe, separate_vocals
+            artifacts = []
+            if cfg["transcribe"]:
+                result = measured("transcription", lambda: transcribe(
+                    str(source), source_lang=cfg["source_lang"], model_name=cfg["model"], device="cuda"))
+                put(cfg["transcript_url"], json.dumps(result, default=lambda value: value.item()).encode())
+                artifacts.append("transcript.json")
+            if cfg["separate"]:
+                bg = measured("voice_separation", lambda: separate_vocals(str(source), str(root), device="cuda"))
+                if Path(bg).resolve() == source.resolve():
+                    raise RuntimeError("GPU vocal separation returned the original audio")
+                put(cfg["background_url"], Path(bg).read_bytes())
+                artifacts.append("background.wav")
+            report["artifacts"] = artifacts
+            report["model"] = cfg["model"]
+        report.update(status="complete", elapsed_seconds=time.time() - report["started_epoch"])
+        publish("complete")
+    except BaseException as error:
+        report.update(status="failed", error_type=type(error).__name__,
+                      error_message=re.sub(r"https?://\S+", "[URL]", str(error))[:800])
+        try:
+            publish("failed")
+        finally:
+            raise
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -1,0 +1,163 @@
+"""Private, invoke-only AWS broker client. Never silently falls back from GPU to CPU."""
+import json
+import os
+from pathlib import Path
+import time
+import uuid
+
+import requests
+
+from job_metrics import emit
+
+
+class GpuUnavailable(RuntimeError):
+    pass
+
+
+def configuration():
+    path = Path(os.environ.get("SONITRANSLATE_GPU_CONFIG", "/etc/sonitranslate/gpu.json"))
+    if not path.exists():
+        return None
+    value = json.loads(path.read_text())
+    return value if value.get("enabled") else None
+
+
+class GpuClient:
+    def __init__(self, config, progress=None, invoke=None, sleep=time.sleep, clock=time.monotonic):
+        self.config, self.progress = config, progress or (lambda message: None)
+        self.sleep, self.clock = sleep, clock
+        if invoke is None:
+            import boto3
+            from botocore.config import Config
+            client = boto3.client("lambda", region_name=config["region"],
+                aws_access_key_id=config["aws_access_key_id"],
+                aws_secret_access_key=config["aws_secret_access_key"],
+                config=Config(connect_timeout=10, read_timeout=70, retries={"max_attempts": 3, "mode": "standard"}))
+            invoke = client.invoke
+        self.invoke = invoke
+
+    def call(self, op, token, **fields):
+        for attempt in range(6):
+            try:
+                response = self.invoke(FunctionName=self.config["function"], InvocationType="RequestResponse",
+                    Payload=json.dumps({"op": op, "token": token, **fields}).encode())
+                body = json.loads(response["Payload"].read())
+                if response.get("FunctionError"):
+                    raise GpuUnavailable("GPU control plane rejected operation (" + str(body.get("errorType", "error")) + ")")
+                return body
+            except Exception as error:
+                code = getattr(error, "response", {}).get("Error", {}).get("Code")
+                if code != "TooManyRequestsException" or attempt == 5:
+                    raise
+                self.sleep(1 + attempt)
+
+    def close(self, token):
+        for _ in range(60):
+            result = self.call("close", token)
+            if result["terminated"]:
+                emit("gpu_cleanup", **result)
+                return result
+            self.sleep(2)
+        raise GpuUnavailable("GPU termination has not been confirmed; expiry guard remains active")
+
+    def run(self, source, folder, options):
+        source, folder = Path(source), Path(folder)
+        token = uuid.uuid4().hex
+        start = self.clock()
+        result = None
+        prepared = False
+        emit("gpu_requested", task=options["task"], input_bytes=source.stat().st_size)
+        try:
+            self.progress("Uploading source to private GPU storage...")
+            info = self.call("prepare", token, options=options)
+            prepared = True
+            with source.open("rb") as stream:
+                response = requests.put(info["upload_url"], data=stream, timeout=(15, 300))
+            response.raise_for_status()
+            emit("gpu_input_uploaded", elapsed_seconds=self.clock() - start, bytes=source.stat().st_size)
+            deadline = start + 40 * 60
+            while self.clock() < deadline:
+                launched = self.call("launch", token)
+                if launched["status"] == "launched":
+                    break
+                self.progress("Waiting for the GPU processing slot...")
+                self.sleep(5)
+            else:
+                raise GpuUnavailable("GPU queue deadline exceeded")
+            emit("gpu_launch_accepted", elapsed_seconds=self.clock() - start, instance_id=launched.get("instance_id"))
+            self.progress("Starting temporary GPU worker...")
+            last = None
+            while self.clock() < deadline:
+                result = self.call("poll", token)
+                stage = result.get("stage", "booting")
+                if stage != last:
+                    labels = {"booting": "Starting temporary GPU worker...", "gpu_ready": "GPU is ready...",
+                              "dependencies": "Preparing GPU software...", "input_download": "Loading source on GPU...",
+                              "transcription": "Transcribing speech on GPU...", "voice_separation": "Separating vocals on GPU...",
+                              "nvenc_encode": "Compressing video on GPU..."}
+                    self.progress(labels.get(stage, "Processing on GPU..."))
+                    emit("gpu_stage", stage=stage, elapsed_seconds=self.clock() - start)
+                    last = stage
+                if result.get("status") == "failed":
+                    raise GpuUnavailable("GPU worker failed (" + result.get("error_type", "unknown error") + ")")
+                if result.get("status") == "complete":
+                    if not result.get("gpu"):
+                        raise GpuUnavailable("Worker did not report a GPU device")
+                    artifacts = result.get("result_urls", {})
+                    expected = ({"video.mp4"} if options["task"] == "compress" else
+                                ({"transcript.json"} if options["transcribe"] else set()) |
+                                ({"background.wav"} if options["separate"] else set()))
+                    if set(artifacts) != expected:
+                        raise GpuUnavailable("GPU result artifacts do not match the request")
+                    for name, url in artifacts.items():
+                        target = folder / name
+                        temporary = target.with_suffix(target.suffix + ".download")
+                        total = 0
+                        try:
+                            with requests.get(url, stream=True, timeout=(15, 300)) as download:
+                                download.raise_for_status()
+                                with temporary.open("wb") as out:
+                                    for chunk in download.iter_content(1024 * 1024):
+                                        total += len(chunk)
+                                        if total > 2 * 1024 ** 3:
+                                            raise GpuUnavailable("GPU result exceeds the result size limit")
+                                        out.write(chunk)
+                            if not total:
+                                raise GpuUnavailable("GPU returned an empty artifact")
+                            temporary.replace(target)
+                        finally:
+                            temporary.unlink(missing_ok=True)
+                    emit("gpu_worker_complete", gpu=result["gpu"], metrics=result.get("metrics", {}),
+                         elapsed_seconds=self.clock() - start)
+                    break
+                if result.get("instance_state") == "terminated":
+                    raise GpuUnavailable("GPU worker terminated before publishing results")
+                self.sleep(5)
+            else:
+                raise GpuUnavailable("GPU processing deadline exceeded")
+        finally:
+            if prepared:
+                self.progress("Releasing temporary GPU worker...")
+                cleanup = self.close(token)
+                if result is not None:
+                    result["lease"] = cleanup
+        if result is None or result.get("status") != "complete":
+            raise GpuUnavailable("GPU processing did not complete")
+        result["adapter_elapsed_seconds"] = self.clock() - start
+        return result
+
+
+def preprocess(audio, folder, model, source_lang, transcribe, separate, duration_ms, progress=None):
+    config = configuration()
+    if config is None or not (transcribe or separate):
+        return None
+    return GpuClient(config, progress).run(audio, folder, {"task": "preprocess", "model": model,
+        "source_lang": source_lang, "transcribe": transcribe, "separate": separate, "duration_ms": duration_ms})
+
+
+def compress(source, folder, duration_ms, progress=None):
+    config = configuration()
+    if config is None:
+        return None
+    return GpuClient(config, progress).run(source, folder, {"task": "compress", "model": "base",
+        "source_lang": None, "transcribe": False, "separate": False, "duration_ms": duration_ms})

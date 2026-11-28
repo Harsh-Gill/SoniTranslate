@@ -43,3 +43,7 @@ The Compress-only view exposes Fast and Smallest-files profiles. Its result show
 - Deploy behind the flag, check ordinary login/jobs/download routes, accept or roll back. Do not interrupt queued or processing translations.
 
 The latest two-course experiment already supplies 44 validated language-pair artifacts. Reuse that evidence for the runner; it does not by itself prove that the live UI/worker integration has been deployed or accepted.
+
+## Prepared implementation
+
+The reviewed implementation is now staged under `../live_site/` and `../live_gpu/`. See the GPU deployment plan there. Persistent AWS setup was blocked by automatic approval review pending explicit approval for the restricted service identity and cloud control plane. The GPU feature is not deployed and has no new live hardware benchmark yet.

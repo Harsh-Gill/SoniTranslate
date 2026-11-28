@@ -1,0 +1,54 @@
+# On-demand GPU release
+
+The application changes are under `live_site/`. The user explicitly approved the scoped AWS setup on 2026-11-28 after disclosure of persistent controller resources and the invoke-only service credential. Deployment and full-course hardware acceptance are tracked separately; source checks alone do not establish production readiness.
+
+## Proposed AWS scope
+
+Deploy in the already selected personal account and Oregon region:
+
+- One private Lambda broker, with no Function URL or public API endpoint. Its reserved concurrency is one.
+- One encrypted S3 bucket with public access blocked. Each job uses its own random prefix and signed object URLs. Finished jobs are deleted; abandoned job prefixes have a one-day lifecycle expiration rule.
+- One execution role for that broker. It can launch only the selected AMI as `g4dn.xlarge`, tag the temporary resources, describe instances, terminate this service's tagged instances, use its own bucket and write its own logs. The source policy is in `deploy.py`.
+- One service IAM user/access key whose sole AWS permission is invoking that exact broker function. Store it outside Git and in a restricted configuration file on the existing translation server. The site's personal/admin AWS credentials are never copied to the server.
+- One outbound-only security group with no inbound rules or SSH key pair on GPU workers.
+- A five-minute EventBridge expiry sweep. Workers also have a 25-minute local shutdown timer, terminate-on-shutdown, and delete-on-termination encrypted EBS volumes.
+
+The broker allows one service GPU at a time and eight launch attempts per UTC day. It accepts no instance type, arbitrary command, inbound rule, IAM role or worker URL supplied by the site. The worker receives job-specific signed URLs and no IAM instance role or Gemini/Edge credentials. The broker recovers a missing lease record from resource tags before cleanup; it does not claim termination while an owned instance remains running.
+
+The service access key is durable and must be protected and rotated/revoked by the operator. The GPU instance is temporary; the broker, role, service identity, bucket, security group, expiry rule and logs persist for future runs. Storage, logs, network and Lambda costs are separate from GPU compute. The configured compute-rate estimate is not an invoice.
+
+## Application changes
+
+- CUDA transcription uses the same WhisperX 3.8.2 functions, selected model and alignment logic as the CPU site. Demucs uses the same `htdemucs` separation function. Worker failures do not silently run expensive work back on CPU. Original-audio fallback is rejected for a requested GPU vocal-separation task.
+- Existing supplied-SRT, source-language detection, mixed-speaker, WAV and OGG paths remain available. Diarization/gender handling remains in the site pipeline; API translation and Edge speech are not GPU inference.
+- Fast video optimisation uses NVIDIA H.264 NVENC when GPU access is enabled. Smallest-file optimisation keeps the CPU profile. NVENC CQ26 and x264 CRF26 are different encoder controls; compare quality as well as time and size.
+- MP3 assembly avoids repeatedly copying the full timeline. Background mixing, duration enforcement and 64 kbps mono output use one final encode. The 1.5x cap and rejection of missing/silent narration remain.
+- Bengali, Sinhala and Polish expand the live registry to 22 targets. Russian requests are serialized and have bounded word-preserving chunk recovery; full-course recovery still requires the live benchmark.
+- The UI reports actual GPU preprocessing/compression after completion, rather than assuming that every phase uses GPU. Only safe compute/timing/cost fields are exposed through the authenticated job API.
+
+## Provision after explicit approval
+
+Use a Python environment with boto3. Verify the account identity first. The command requires the expected account, already-verified GPU AMI and subnet as arguments; no personal identifiers or credentials belong in source control.
+
+```
+python live_gpu/deploy.py --account EXPECTED_ACCOUNT --region us-west-2 \
+  --subnet VERIFIED_SUBNET --ami VERIFIED_GPU_AMI --output /private/operator/gpu-release
+```
+
+Credential output inside the Git checkout is rejected. `host-gpu.json` must be transferred over the existing private administrative connection to `/etc/sonitranslate/gpu.json`, with root ownership, the service group and mode 0640. Install the GPU client dependency from `live_site/requirements-gpu.txt` into the existing service environment; preserve the existing ML package versions.
+
+Before changing production source: verify no queued/processing jobs, record current source hashes, back up the intended source files and test the staged app against isolated data. Deploy only the reviewed `live_site` files. Preserve the existing secrets, database, media, service configuration and authentication. Restart in the idle window, verify login/languages/jobs/download routes, then run the full-course acceptance below. Restore the source backup and disable GPU configuration if the release fails.
+
+## Finite acceptance after approval
+
+1. Verify the invoke-only identity, encrypted/private staging, no worker ingress and cleanup/expiry configuration.
+2. Exercise actual CUDA transcription/separation and NVENC. Record GPU name, cold start, dependency/model load, processing, transfers and confirmed termination; mocks are not GPU benchmarks.
+3. Process both complete ship-to-ship originals through the updated site in all 22 targets. Retain failures and every charged provider request. Compare the unchanged preprocessing model/functions with the existing full-source CPU evidence. Label the updated full-pipeline result separately because rendering and target coverage also changed.
+4. Validate delivered MP3 sample counts, SRT pairs, the hard 1.5x cap, compressed-video stream durations and ordinary authenticated downloads. Report estimates separately from posted billing.
+5. Verify no rental remains active, remove temporary benchmark copies, commit/push the accepted source and report actual deployment status. Do not infer readiness from a successful Git push or mocked tests.
+
+The previously observed public HTTP 413 for the large original is a separate upload-path limitation. Private staging can measure processing, but does not establish that large browser uploads work.
+
+## Disable / revoke
+
+Wait for or terminate the service's current rental, set the site's GPU configuration to disabled and restore the prior source if necessary. Revoke/delete the invoke-only service key through the owning AWS account. Keep the expiry mechanism available until all service instances are confirmed terminated. Remove the persistent broker resources only after checking their exact deployment manifest and retained job data; do not delete unrelated account resources.
