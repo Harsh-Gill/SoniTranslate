@@ -78,6 +78,15 @@ class ClientTests(unittest.TestCase):
         self.assertFalse(result["terminated"])
         self.assertEqual(client.call.call_count, 1)
 
+    def test_compression_does_not_rent_a_gpu_without_explicit_opt_in(self):
+        with patch.object(gpu_client, "configuration", return_value={"enabled": True}), patch.object(gpu_client, "GpuClient") as client:
+            self.assertIsNone(gpu_client.compress("source", "folder", 1000))
+            client.assert_not_called()
+        with patch.object(gpu_client, "configuration", return_value={"enabled": True, "gpu_compression": True}), patch.object(gpu_client, "GpuClient") as client:
+            client.return_value.run.return_value = {"gpu": "T4"}
+            self.assertEqual(gpu_client.compress("source", "folder", 1000), {"gpu": "T4"})
+            self.assertEqual(client.return_value.run.call_args[0][2]["task"], "compress")
+
     def test_disabled_configuration_preserves_cpu_and_supplied_srt_path(self):
         with patch.object(gpu_client, "configuration", return_value=None):
             self.assertIsNone(gpu_client.preprocess("missing", "missing", "base", "en", True, True, 1000))

@@ -157,7 +157,9 @@ def preprocess(audio, folder, model, source_lang, transcribe, separate, duration
 
 def compress(source, folder, duration_ms, progress=None):
     config = configuration()
-    if config is None:
+    # Full-source cold benchmarks favored CPU Fast for size and end-to-end
+    # latency. NVENC remains an explicit operator option for warm/batched use.
+    if config is None or not config.get("gpu_compression", False):
         return None
     return GpuClient(config, progress).run(source, folder, {"task": "compress", "model": "base",
         "source_lang": None, "transcribe": False, "separate": False, "duration_ms": duration_ms})
