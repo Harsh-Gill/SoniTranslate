@@ -6,7 +6,7 @@ This directory preserves the instrumentation deployed on 2026-11-28. The deploye
 
 Recorded fields are job/language identifiers, stage names, elapsed time, exception type, provider hostname, requested/returned model, HTTP status and token counts. Prompts, transcripts, generated text, headers, API keys and full URLs are excluded. Logging is best effort and cannot change job outcomes. Files use mode 0600 inside a mode-0700 directory. Configure `SONITRANSLATE_METRICS_DIR`, or use `$SONITRANSLATE_DATA/metrics` (default `/var/lib/sonitranslate/metrics`). Retention must be managed by the operator.
 
-The standalone optimisation worker is not wrapped in a job context in this revision: measure its submission/completion timestamps externally. Optimisation stages inside translation jobs inherit the translation job context. A job-returned event is not proof of success; use the application job status.
+Both translation and standalone optimisation submissions enter the traced `process_job` dispatcher, so both receive a job context. Optimisation stages inherit that context. A job-returned event is not proof of success; use the application job status.
 
 ## Reproduce safely
 
