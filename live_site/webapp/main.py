@@ -77,6 +77,9 @@ ALLOWED_EXTENSIONS = {
     ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma",
 }
 
+from chunk_uploads import ChunkUploads, CHUNK_BYTES
+CHUNK_UPLOADS = ChunkUploads(DATA_DIR / "upload_parts", SECURITY.max_upload, ALLOWED_EXTENSIONS)
+
 LANGUAGE_NAMES = {
     "hi": "Hindi", "zh": "Chinese", "es": "Spanish", "ja": "Japanese",
     "de": "German", "fr": "French", "ko": "Korean", "pt": "Portuguese",
@@ -497,10 +500,44 @@ async def list_languages():
     ]
 
 
+@app.post("/api/uploads")
+async def begin_upload(request: Request, _auth=Depends(require_auth)):
+    SECURITY.check_capacity(get_db)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 4096:
+            raise HTTPException(413, "Upload metadata too large")
+        body.extend(chunk)
+    try:
+        value = json.loads(body)
+    except ValueError:
+        raise HTTPException(400, "Invalid upload metadata")
+    if not isinstance(value, dict):
+        raise HTTPException(400, "Invalid upload metadata")
+    return CHUNK_UPLOADS.create(value.get("filename"), value.get("size"), _auth)
+
+
+@app.put("/api/uploads/{token}")
+async def append_upload(token: str, request: Request, offset: int = Query(...), _auth=Depends(require_auth)):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > CHUNK_BYTES:
+            raise HTTPException(413, "Chunk exceeds upload limit")
+        body.extend(chunk)
+    return CHUNK_UPLOADS.append(token, offset, bytes(body), _auth)
+
+
+@app.delete("/api/uploads/{token}")
+async def cancel_upload(token: str, _auth=Depends(require_auth)):
+    CHUNK_UPLOADS.delete(token, _auth)
+    return {"deleted": True}
+
+
 @app.post("/api/jobs")
 async def create_job(
     _auth=Depends(require_auth),
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(None),
+    upload_id: str = Form(""),
     srt_file: UploadFile | None = File(None),
     target_langs: str = Form(...),
     source_lang: str = Form(""),
@@ -518,7 +555,10 @@ async def create_job(
     if hf_token:
         raise HTTPException(400, "Configure provider tokens on the server; browser token submission is disabled")
     # Validate extension
-    ext = Path(file.filename or "").suffix.lower()
+    if bool(file) == bool(upload_id):
+        raise HTTPException(400, "Supply either a file or a completed upload")
+    media_name = CHUNK_UPLOADS.filename(upload_id, _auth) if upload_id else file.filename
+    ext = Path(media_name or "").suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"Unsupported file type: {ext}")
 
@@ -553,10 +593,13 @@ async def create_job(
 
     # Save uploaded video/audio file with a safe name
     job_id = uuid.uuid4().hex[:12]
-    safe_name = f"{job_id}_{Path(file.filename).name}"
+    safe_name = f"{job_id}_{Path(media_name).name}"
     upload_path = UPLOAD_DIR / safe_name
 
-    await SECURITY.save_upload(file, upload_path)
+    if upload_id:
+        CHUNK_UPLOADS.consume(upload_id, _auth, upload_path)
+    else:
+        await SECURITY.save_upload(file, upload_path)
 
     # Save optional SRT file
     srt_safe_name = None
@@ -597,22 +640,29 @@ async def create_job(
 @app.post("/api/optimise")
 async def create_optimise_job(
     _auth=Depends(require_auth),
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(None),
+    upload_id: str = Form(""),
     profile: str = Form("fast"),
 ):
     """Upload a media file and queue an optimise-only job (no translation)."""
     if profile not in ("fast", "smallest"):
         raise HTTPException(400, "Unsupported compression profile")
     SECURITY.check_capacity(get_db)
-    ext = Path(file.filename or "").suffix.lower()
+    if bool(file) == bool(upload_id):
+        raise HTTPException(400, "Supply either a file or a completed upload")
+    media_name = CHUNK_UPLOADS.filename(upload_id, _auth) if upload_id else file.filename
+    ext = Path(media_name or "").suffix.lower()
     if ext not in (VIDEO_EXTS | AUDIO_EXTS):
         raise HTTPException(400, f"Unsupported file type: {ext}")
 
     job_id = uuid.uuid4().hex[:12]
-    safe_name = f"{job_id}_{Path(file.filename).name}"
+    safe_name = f"{job_id}_{Path(media_name).name}"
     upload_path = UPLOAD_DIR / safe_name
 
-    await SECURITY.save_upload(file, upload_path)
+    if upload_id:
+        CHUNK_UPLOADS.consume(upload_id, _auth, upload_path)
+    else:
+        await SECURITY.save_upload(file, upload_path)
 
     with get_db() as conn:
         conn.execute(

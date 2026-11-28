@@ -1,3 +1,29 @@
+// Keep each media request below the proxy limit; retries repeat the same bytes.
+async function stageMedia(file, progress) {
+    const start = await fetch('/api/uploads', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({filename: file.name, size: file.size})});
+    if (!start.ok) throw new Error((await start.json()).detail || 'Could not start upload');
+    const info = await start.json();
+    try {
+        for (let offset = 0; offset < file.size;) {
+            const chunk = file.slice(offset, offset + info.chunk_bytes);
+            let reply;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                    const r = await fetch(`/api/uploads/${info.upload_id}?offset=${offset}`, {method: 'PUT', body: chunk});
+                    if (!r.ok) throw new Error((await r.json()).detail || 'Upload failed');
+                    reply = await r.json(); break;
+                } catch (error) { if (attempt === 2) throw error; await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1))); }
+            }
+            if (reply.offset !== offset + chunk.size) throw new Error('Unexpected upload offset');
+            offset = reply.offset; progress(Math.round(offset / file.size * 100));
+        }
+        return info.upload_id;
+    } catch (error) {
+        await fetch(`/api/uploads/${info.upload_id}`, {method:'DELETE'}).catch(() => {});
+        throw error;
+    }
+}
+
 
     // ── Languages ──────────────────────────────────
     const LANGUAGES = [];
@@ -139,7 +165,7 @@
         btn.textContent = 'Uploading...';
 
         const formData = new FormData();
-        formData.append('file', uploadedFile);
+
         if (uploadedSrt) formData.append('srt_file', uploadedSrt);
         formData.append('target_langs', Array.from(selectedLangs).join(','));
         formData.append('source_lang', document.getElementById('sourceLang').value);
@@ -153,6 +179,7 @@
         formData.append('translation_engine', document.getElementById('translationEngine').value);
 
         try {
+            formData.append('upload_id', await stageMedia(uploadedFile, percent => { btn.textContent = `Uploading ${percent}%`; }));
             const res = await fetch('/api/jobs', { method: 'POST', body: formData });
             if (!res.ok) {
                 const err = await res.json();
@@ -436,8 +463,9 @@
         optSubmitBtn.textContent = 'Uploading...';
         const fd = new FormData();
         fd.append('profile', document.getElementById('optProfile').value);
-        fd.append('file', optUploadedFile);
+
         try {
+            fd.append('upload_id', await stageMedia(optUploadedFile, percent => { optSubmitBtn.textContent = `Uploading ${percent}%`; }));
             const r = await fetch('/api/optimise', { method: 'POST', body: fd });
             if (!r.ok) {
                 const err = await r.text();
