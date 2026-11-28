@@ -114,22 +114,22 @@ class BrokerTests(unittest.TestCase):
                 self.broker.validate_options(options)
 
     def test_active_rental_blocks_second_launch(self):
-        with patch.object(self.broker, "reap"), patch.object(self.broker, "instances", side_effect=lambda token=None, **kwargs: [] if token else [{"InstanceId": "i-existing", "Tags": [], "State": {"Name":"running"}}]):
+        with patch.object(self.broker, "read_json", return_value=None), patch.object(self.broker, "reap"), patch.object(self.broker, "instances", side_effect=lambda token=None, **kwargs: [] if token else [{"InstanceId": "i-existing", "Tags": [], "State": {"Name":"running"}}]):
             self.assertEqual(self.broker.handler({"op": "launch", "token": "a" * 32}, None), {"status": "busy"})
         self.broker.ec2.run_instances.assert_not_called()
 
-    def test_daily_limit_blocks_launch(self):
+    def test_monthly_budget_blocks_launch(self):
         def read(key, default=None):
-            return {"launches": 8} if key.startswith("control/") else {"task": "preprocess"}
+            return {"baseline_usd": 20, "reservations": {}} if key.startswith("control/") else {"task": "preprocess"}
         self.broker.s3.head_object.return_value = {"ContentLength": 10}
         with patch.object(self.broker, "reap"), patch.object(self.broker, "instances", return_value=[]), patch.object(self.broker, "read_json", side_effect=read):
-            with self.assertRaisesRegex(RuntimeError, "Daily GPU"):
+            with self.assertRaisesRegex(RuntimeError, "Monthly GPU"):
                 self.broker.handler({"op": "launch", "token": "b" * 32}, None)
         self.broker.ec2.run_instances.assert_not_called()
 
     def test_worker_has_no_role_inbound_access_or_arbitrary_instance_type(self):
         def read(key, default=None):
-            return {"launches": 0} if key.startswith("control/") else dict(task="preprocess", model="base", source_lang="en", duration_ms=1000, transcribe=True, separate=True)
+            return {"baseline_usd": 0, "reservations": {"c"*32:{"reserved_usd":.22,"epoch":0}}} if key.startswith("control/") else dict(task="preprocess", model="base", source_lang="en", duration_ms=1000, transcribe=True, separate=True)
         b = self.broker
         b.s3.head_object.return_value = {"ContentLength": 10}
         b.ec2.run_instances.return_value = {"Instances": [{"InstanceId": "i-test"}]}
@@ -139,12 +139,46 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(values["InstanceType"], "g4dn.xlarge")
         self.assertEqual(values["MaxCount"], 1)
         self.assertNotIn("IamInstanceProfile", values)
+        self.assertNotIn("InstanceMarketOptions", values)
         self.assertNotIn("KeyName", values)
         self.assertEqual(values["MetadataOptions"]["HttpTokens"], "required")
         self.assertEqual(values["InstanceInitiatedShutdownBehavior"], "terminate")
         self.assertTrue(values["BlockDeviceMappings"][0]["Ebs"]["DeleteOnTermination"])
         self.assertIn("--on-active=25m", values["UserData"])
         self.assertNotIn("gemini_api_key", values["UserData"])
+
+    def test_warm_release_keeps_rental_for_next_video(self):
+        b=self.broker
+        def read(key, default=None):
+            if key.endswith('lease.json'):return {'instance_id':'i-warm','requested_epoch':0,'warm':True}
+            if key.endswith('report.json'):return {'status':'complete'}
+            if key=='control/warm.json':return {'active_token':'e'*32}
+            return default
+        with patch.object(b,'read_json',side_effect=read),patch.object(b,'put_json') as put:
+            result=b.handler({'op':'close','token':'e'*32},None)
+        self.assertTrue(result['warm_released']);self.assertFalse(result['terminated'])
+        b.ec2.terminate_instances.assert_not_called()
+        self.assertIsNone(put.call_args.args[1]['active_token'])
+
+    def test_warm_attach_uses_same_instance_without_another_launch(self):
+        import time
+        b=self.broker
+        def read(key, default=None):
+            if key=='control/warm.json':return {'active_token':None,'instance_id':'i-warm','requested_epoch':time.time(),'pool_token':'a'*32}
+            if key.endswith('report.json'):return {'status':'idle','epoch':time.time()}
+            if key.endswith('options.json'):return {'task':'preprocess'}
+            return default
+        b.s3.head_object.return_value={'ContentLength':100}
+        with patch.object(b,'read_json',side_effect=read),patch.object(b,'put_json'),patch.object(b,'signed',return_value='signed'),patch.object(b,'instances',return_value=[{'InstanceId':'i-warm','State':{'Name':'running'}}]):
+            result=b.attach_warm('f'*32,'jobs/'+ 'f'*32+'/')
+        self.assertTrue(result['warm_reused']);self.assertEqual(result['instance_id'],'i-warm')
+        b.ec2.run_instances.assert_not_called()
+
+    def test_budget_reserves_maximum_before_next_launch(self):
+        b=self.broker
+        with patch.object(b,'read_json',return_value={'baseline_usd':19.9,'reservations':{}}),patch.object(b,'put_json') as put:
+            with self.assertRaisesRegex(RuntimeError,'Monthly GPU'):b.reserve_budget('a'*32)
+        put.assert_not_called()
 
     def test_missing_lease_is_recovered_from_instance_tags_before_cleanup(self):
         import datetime

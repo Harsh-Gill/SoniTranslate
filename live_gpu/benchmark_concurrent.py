@@ -33,6 +33,8 @@ def main(args):
         'languages':LANGUAGES,'gpu_slot_limit':1,'jobs':[],'events':[],
         'submission_path':'Authenticated deployed API after private source staging; not a large browser-upload test'}
 
+    if args.chunk_upload:
+        state['submission_path']='Public deployed URL with authenticated 8 MiB chunks and final job submission'
     if args.resume:
         state=json.loads((output/'status.json').read_text())
 
@@ -61,11 +63,26 @@ def main(args):
         with video.open('rb') as source_stream:
             digest=hashlib.file_digest(source_stream,'sha256').hexdigest()
         start=time.time()
-        with video.open('rb') as stream:
-            response=session.post(args.base+'/api/jobs',files={'file':(f'concurrent-part{part}.mp4',stream,'video/mp4')},data={
-                'target_langs':','.join(LANGUAGES),'source_lang':'en','voice_mode':'male','max_speakers':'1',
-                'whisper_model':'base','remove_vocals':'true','original_volume':'.15','output_format':'mp3',
-                'translation_engine':'gemini'},timeout=(60,600))
+        data={'target_langs':','.join(LANGUAGES),'source_lang':'en','voice_mode':'male','max_speakers':'1',
+            'whisper_model':'base','remove_vocals':'true','original_volume':'.15','output_format':'mp3','translation_engine':'gemini'}
+        if args.chunk_upload:
+            response=session.post(args.base+'/api/uploads',json={'filename':f'concurrent-part{part}.mp4','size':video.stat().st_size},timeout=45)
+            response.raise_for_status();upload=response.json();offset=0
+            with video.open('rb') as stream:
+                while chunk:=stream.read(upload['chunk_bytes']):
+                    for attempt in range(3):
+                        try:
+                            response=session.put(args.base+'/api/uploads/'+upload['upload_id'],params={'offset':offset},data=chunk,timeout=180)
+                            response.raise_for_status();break
+                        except requests.RequestException:
+                            if attempt==2:raise
+                            time.sleep(2)
+                    offset=response.json()['offset']
+            data['upload_id']=upload['upload_id']
+            response=session.post(args.base+'/api/jobs',data=data,timeout=60)
+        else:
+            with video.open('rb') as stream:
+                response=session.post(args.base+'/api/jobs',files={'file':(f'concurrent-part{part}.mp4',stream,'video/mp4')},data=data,timeout=(60,600))
         response.raise_for_status();iid=response.json()['job_id']
         job={'id':iid,'part':part,'source_duration_ms':round(float(info['duration'])*1000),
             'source_bytes':int(info['size']),'source_sha256':digest,'submitted_epoch':time.time(),
@@ -92,7 +109,7 @@ def main(args):
     event('both_jobs_terminal',batch_seconds=state['batch_submit_to_finish_seconds'])
     # Validation is deliberately outside the measured processing interval.
     for job in state['jobs']:
-        folder=output/job['id'];folder.mkdir(mode=0o700)
+        folder=output/job['id'];folder.mkdir(mode=0o700, exist_ok=True)
         metrics_path=Path(args.metrics)/(job['id']+'.jsonl')
         metrics=[json.loads(line) for line in metrics_path.read_text().splitlines()]
         (folder/'metrics.json').write_text(json.dumps(metrics,indent=2))
@@ -128,4 +145,4 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--base',default='http://127.0.0.1:8000')
     parser.add_argument('--origin',default='https://aichatbot.marinepals.com')
     parser.add_argument('--metrics',default='/var/lib/sonitranslate/metrics');parser.add_argument('--output',required=True);parser.add_argument('--resume',action='store_true')
-    parser.add_argument('videos',nargs=2);main(parser.parse_args())
+    parser.add_argument('--chunk-upload',action='store_true');parser.add_argument('videos',nargs=2);main(parser.parse_args())

@@ -56,6 +56,7 @@ class SecurityTests(unittest.TestCase):
         c=TestClient(m.app,base_url='https://aichatbot.marinepals.com')
         self.assertEqual(c.get(f'/outputs/{jobid}/audio.mp3').status_code,401)
         self.assertEqual(c.get('/api/jobs').status_code,401)
+        self.assertEqual(c.post('/api/uploads',json={'filename':'test.mp4','size':10},headers={'Origin':'https://aichatbot.marinepals.com'}).status_code,401)
         self.assertEqual(c.post('/login',data={'username':'testuser','password':'Test-password-only!'},headers={'Origin':'https://evil.example'}).status_code,403)
         r=c.post('/login',data={'username':'testuser','password':'Test-password-only!'},headers={'Origin':'https://aichatbot.marinepals.com'},follow_redirects=False)
         self.assertEqual(r.status_code,303)

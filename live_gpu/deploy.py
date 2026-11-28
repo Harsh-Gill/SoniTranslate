@@ -48,7 +48,9 @@ def deploy(args):
         {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]})
     s3.put_bucket_lifecycle_configuration(Bucket=bucket, LifecycleConfiguration={"Rules": [
         {"ID": "ExpireJobArtifacts", "Status": "Enabled", "Filter": {"Prefix": "jobs/"},
-         "Expiration": {"Days": 1}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}]})
+         "Expiration": {"Days": 1}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}},
+        {"ID": "ExpireWarmCommands", "Status": "Enabled", "Filter": {"Prefix": "pools/"}, "Expiration": {"Days": 1}},
+        {"ID": "ExpireImageBuildStaging", "Status": "Enabled", "Filter": {"Prefix": "builders/"}, "Expiration": {"Days": 1}}]})
     subnet = ec2.describe_subnets(SubnetIds=[args.subnet])["Subnets"][0]
     groups = ec2.describe_security_groups(Filters=[{"Name": "group-name", "Values": [name]},
                                                   {"Name": "vpc-id", "Values": [subnet["VpcId"]]}])["SecurityGroups"]
@@ -83,12 +85,12 @@ def deploy(args):
         "Condition": {"StringEquals": {"aws:RequestTag/Service": "sonitranslate-gpu-v1"}}})
     iam.put_role_policy(RoleName=role_name, PolicyName="GpuBrokerScopedResources", PolicyDocument=json.dumps(policy))
     worker = archive({"worker.py": root / "live_gpu/worker.py", "translate_audio.py": root / "live_site/translate_audio.py",
-                      "job_metrics.py": root / "live_site/job_metrics.py"})
+                      "job_metrics.py": root / "live_site/job_metrics.py", "warm_worker.py": root / "live_gpu/warm_worker.py"})
     worker_key = "workers/" + hashlib.sha256(worker).hexdigest() + ".zip"
     s3.put_object(Bucket=bucket, Key=worker_key, Body=worker, ServerSideEncryption="AES256")
     code = archive({"broker.py": root / "live_gpu/broker.py"})
     env = {"GPU_BUCKET": bucket, "GPU_AMI": args.ami, "GPU_SUBNET": args.subnet, "GPU_SG": sg,
-           "GPU_WORKER_KEY": worker_key, "GPU_DAILY_LAUNCH_LIMIT": "8", "GPU_HOURLY_USD": ".526"}
+           "GPU_WORKER_KEY": worker_key, "GPU_MONTHLY_USD": "20", "GPU_WARM_ENABLED": "1", "GPU_HOURLY_USD": ".526"}
     try:
         logs.create_log_group(logGroupName="/aws/lambda/" + name)
     except logs.exceptions.ResourceAlreadyExistsException:
@@ -139,7 +141,7 @@ def deploy(args):
         credentials_file.chmod(0o600)
     result = {"function": name, "function_arn": function_arn, "region": args.region,
               "bucket": bucket, "role": role_name, "security_group": sg, "worker_key": worker_key,
-              "limits": {"concurrent_gpus": 1, "instance_minutes": 25, "daily_launches": 8},
+              "limits": {"concurrent_gpus": 1, "instance_minutes": 25, "monthly_gpu_usd": 20},
               "host_permissions": "Invoke approved private Lambda functions only", "deployed_epoch": time.time()}
     (out / "deployment.json").write_text(json.dumps(result, indent=2))
     print(json.dumps({k: result[k] for k in ("function", "region", "limits", "host_permissions")}))

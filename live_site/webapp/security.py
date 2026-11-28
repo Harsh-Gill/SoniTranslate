@@ -22,6 +22,8 @@ def public_job(job):
     if result.get('progress'):
         result['progress'] = re.sub(r'(?:AIza[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]+|hf_[A-Za-z0-9]+)', '[redacted]', str(result['progress']))
     result['error'] = 'Processing failed. Contact the administrator with the job ID.' if job.get('error') else None
+    if 'Monthly GPU rental budget reached' in str(job.get('error', '')):
+        result['error'] = 'Monthly GPU rental budget reached. Contact the administrator or try again next month.'
     return result
 
 

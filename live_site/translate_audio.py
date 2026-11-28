@@ -99,6 +99,21 @@ def extract_audio(input_file: str, output_wav: str):
         raise FileNotFoundError(f"Failed to extract audio: {output_wav}")
 
 
+# Caches are enabled only inside the serial warm GPU worker.
+from functools import lru_cache
+@lru_cache(maxsize=1)
+def _warm_whisper(model, device, compute_type, language):
+    return whisperx.load_model(model, device, compute_type=compute_type, language=language)
+
+@lru_cache(maxsize=1)
+def _warm_align(language, device):
+    return whisperx.load_align_model(language_code=language, device=device)
+
+@lru_cache(maxsize=1)
+def _warm_demucs(device):
+    from demucs.pretrained import get_model
+    return get_model("htdemucs").to(device)
+
 # ─── Transcription ──────────────────────────────────────────────────────────
 
 @_metric_phase('transcription')
@@ -126,7 +141,7 @@ def transcribe(
 
     compute_type = "float16" if device == "cuda" else "int8"
 
-    model = whisperx.load_model(
+    model = (_warm_whisper if os.environ.get("SONITRANSLATE_WARM_WORKER") == "1" else whisperx.load_model)(
         model_name,
         device,
         compute_type=compute_type,
@@ -143,9 +158,7 @@ def transcribe(
     # Align for word-level timestamps (same as original SoniTranslate)
     aligned = False
     try:
-        align_model, metadata = whisperx.load_align_model(
-            language_code=detected_lang, device=device
-        )
+        align_model, metadata = (_warm_align(detected_lang, device) if os.environ.get("SONITRANSLATE_WARM_WORKER") == "1" else whisperx.load_align_model(language_code=detected_lang, device=device))
         result = whisperx.align(
             result["segments"],
             align_model,
@@ -1370,7 +1383,7 @@ def separate_vocals(
         print(f"    Using device: {dev}")
 
         # Load the htdemucs model
-        model = get_model("htdemucs")
+        model = (_warm_demucs(str(dev)) if os.environ.get("SONITRANSLATE_WARM_WORKER") == "1" else get_model("htdemucs"))
         model.to(dev)
 
         # Load audio as tensor

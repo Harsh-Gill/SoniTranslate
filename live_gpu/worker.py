@@ -42,7 +42,7 @@ def main(config_path):
         # snapshot reads with setup instead of paying them serially at import.
         prefetch_pool = None
         prefetch_futures = []
-        if cfg["task"] == "preprocess":
+        if cfg["task"] == "preprocess" and "translate_audio" not in sys.modules:
             import glob
             paths = set()
             for pattern in ("torch/lib/*.so*", "nvidia/*/lib/*.so*"):
@@ -78,12 +78,17 @@ def main(config_path):
             report["artifacts"] = ["video.mp4"]
             report["encoder"] = "h264_nvenc p5 VBR CQ26"
         else:
-            measured("dependencies", lambda: subprocess.run([
+            installer = lambda: subprocess.run([
                 sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
                 "--upgrade-strategy", "only-if-needed", "whisperx==3.8.2", "transformers==4.57.6",
                 "demucs==4.0.1", "edge-tts==7.3.1", "faster-whisper==1.2.1", "pyannote.audio==4.0.4",
                 "torch==2.8.0", "torchaudio==2.8.0", "nest-asyncio", "deep-translator",
-                "soundfile", "pydub", "numpy", "tqdm", "requests"], check=True))
+                "soundfile", "pydub", "numpy", "tqdm", "requests"], check=True)
+            if Path("/opt/sonitranslate-preinstalled.json").exists():
+                report["preinstalled"] = True
+                report["metrics"]["dependencies"] = 0.0
+            else:
+                measured("dependencies", installer)
             if prefetch_pool is not None:
                 wait_started = time.perf_counter()
                 concurrent.futures.wait(prefetch_futures, timeout=0)

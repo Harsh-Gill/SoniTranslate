@@ -62,6 +62,7 @@ def reap():
                if time.time() - i["LaunchTime"].timestamp() > TTL]
     if expired:
         ec2.terminate_instances(InstanceIds=expired, Force=True, SkipOsShutdown=True)
+    settle_budget()
     return {"expired_terminated": len(expired)}
 
 
@@ -83,6 +84,74 @@ def validate_options(options):
             "separate": bool(options.get("separate", True))}
 
 
+def settle_budget():
+    # A stopped rental is settled from AWS lifecycle timestamps, not job totals.
+    now=dt.datetime.now(dt.timezone.utc)
+    months={now.strftime("%Y-%m"),(now-dt.timedelta(days=1)).strftime("%Y-%m")}
+    for month in months:
+        key="control/budget-"+month+".json"
+        ledger=read_json(key)
+        if not ledger:continue
+        changed=False
+        for value in ledger.get("reservations",{}).values():
+            if value.get("settled") or not value.get("instance_id"):continue
+            found=ec2.describe_instances(InstanceIds=[value["instance_id"]])["Reservations"]
+            if not found:continue
+            instance=found[0]["Instances"][0]
+            if instance["State"]["Name"] not in ("shutting-down","terminated"):continue
+            match=re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT",instance.get("StateTransitionReason",""))
+            if not match:continue
+            stop=dt.datetime.strptime(match[1],"%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
+            actual=max(60,stop-value["epoch"])/3600*value.get("hourly_usd",.526)
+            value.update(reserved_usd=actual,settled=True)
+            changed=True
+        if changed:put_json(key,ledger)
+
+
+def reserve_budget(token):
+    # Reserve the lifetime plus one expiry-sweep interval before billing starts.
+    month = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m")
+    key = "control/budget-" + month + ".json"
+    ledger = read_json(key, {"baseline_usd": 0, "reservations": {}})
+    amount = (TTL + 5*60) / 3600 * float(os.environ.get("GPU_HOURLY_USD", ".526"))
+    if token not in ledger["reservations"]:
+        total = ledger.get("baseline_usd", 0) + sum(v["reserved_usd"] for v in ledger["reservations"].values())
+        if total + amount > float(os.environ.get("GPU_MONTHLY_USD", "20")):
+            raise RuntimeError("Monthly GPU budget exhausted")
+        ledger["reservations"][token] = {"reserved_usd": amount, "epoch": time.time(), "hourly_usd": float(os.environ.get("GPU_HOURLY_USD", ".526"))}
+        put_json(key, ledger)
+    return key
+
+
+def job_config(options, token, prefix):
+    return {**options, "token": token, "input_url": signed(prefix + "input"),
+        "report_url": signed(prefix + "report.json", "put_object"),
+        "transcript_url": signed(prefix + "transcript.json", "put_object"),
+        "background_url": signed(prefix + "background.wav", "put_object"),
+        "video_url": signed(prefix + "video.mp4", "put_object")}
+
+
+def attach_warm(token, prefix):
+    pool = read_json("control/warm.json")
+    if not pool or pool.get("active_token") or time.time()-pool["requested_epoch"] > 19*60:
+        return None
+    found = instances()
+    if not any(i["InstanceId"] == pool["instance_id"] and i["State"]["Name"] == "running" for i in found):
+        return None
+    heartbeat = read_json("pools/"+pool["pool_token"]+"/report.json", {})
+    if heartbeat.get("status") != "idle" or time.time()-heartbeat.get("epoch", 0) > 12:
+        return None
+    options = read_json(prefix+"options.json")
+    if not options: raise ValueError("GPU job was not prepared")
+    size=s3.head_object(Bucket=BUCKET,Key=prefix+"input")["ContentLength"]
+    if not 0 < size <= 2*1024**3: raise ValueError("GPU input is outside size limits")
+    pool["active_token"] = token
+    put_json("control/warm.json",pool)
+    put_json(prefix+"lease.json",{"instance_id":pool["instance_id"],"requested_epoch":time.time(),"warm":True,"pool_token":pool["pool_token"]})
+    put_json("pools/"+pool["pool_token"]+"/command.json",job_config(options,token,prefix))
+    return {"status":"launched","instance_id":pool["instance_id"],"warm_reused":True}
+
+
 def handler(event, context):
     if event.get("source") == "aws.events" or event.get("op") == "reap":
         return reap()
@@ -97,28 +166,29 @@ def handler(event, context):
         return {"upload_url": signed(prefix + "input", "put_object")}
     if op == "launch":
         reap()
+        existing = read_json(prefix + "lease.json")
+        if existing and existing.get("instance_id"):
+            return {"status": "launched", "instance_id": existing["instance_id"]}
         own = instances(token, include_terminated=True)
         if own:
             return {"status": "launched", "instance_id": own[0]["InstanceId"]}
         active = [i for i in instances() if i["State"]["Name"] != "shutting-down"]
         if active:
-            return {"status": "busy"}
+            attached = attach_warm(token, prefix) if os.environ.get("GPU_WARM_ENABLED") == "1" else None
+            return attached or {"status": "busy"}
         options = read_json(prefix + "options.json")
         if options is None:
             raise ValueError("GPU job was not prepared")
         size = s3.head_object(Bucket=BUCKET, Key=prefix + "input")["ContentLength"]
         if not 0 < size <= 2 * 1024 ** 3:
             raise ValueError("GPU input is outside size limits")
-        day = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-        counter_key = "control/" + day + ".json"
-        counter = read_json(counter_key, {"launches": 0})
-        if counter["launches"] >= int(os.environ.get("GPU_DAILY_LAUNCH_LIMIT", "8")):
-            raise RuntimeError("Daily GPU rental limit reached")
-        cfg = {**options, "input_url": signed(prefix + "input"),
-               "report_url": signed(prefix + "report.json", "put_object"),
-               "transcript_url": signed(prefix + "transcript.json", "put_object"),
-               "background_url": signed(prefix + "background.wav", "put_object"),
-               "video_url": signed(prefix + "video.mp4", "put_object")}
+        budget_key = reserve_budget(token)
+        cfg = job_config(options, token, prefix)
+        warm = os.environ.get("GPU_WARM_ENABLED") == "1"
+        if warm:
+            pool_prefix="pools/"+token+"/"
+            put_json(pool_prefix+"command.json",cfg)
+            cfg={"command_url":signed(pool_prefix+"command.json"),"pool_report_url":signed(pool_prefix+"report.json","put_object")}
         encoded = base64.b64encode(json.dumps(cfg).encode()).decode()
         bundle_url = signed(os.environ["GPU_WORKER_KEY"])
         bootstrap = """#!/bin/bash
@@ -137,12 +207,11 @@ if [ ! -x "$PY" ]; then PY=/usr/bin/python3; fi
 source "$(dirname "$PY")/activate" || true
 export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=120
 export LD_LIBRARY_PATH="$("$PY" -c 'import glob,sys; print(":".join(glob.glob(sys.prefix+"/lib/python*/site-packages/nvidia/*/lib")+glob.glob(sys.prefix+"/lib/python*/site-packages/torch/lib")))'):${LD_LIBRARY_PATH:-}"
-"$PY" -u worker.py config.json 2>&1 | tee /var/log/sonitranslate-worker.log /dev/console
-""".replace("BUNDLE_URL", shlex.quote(bundle_url)).replace("CONFIG_B64", shlex.quote(encoded))
+export SONITRANSLATE_WARM_WORKER=WARM_FLAG
+"$PY" -u WORKER_ENTRY config.json 2>&1 | tee /var/log/sonitranslate-worker.log /dev/console
+""".replace("BUNDLE_URL", shlex.quote(bundle_url)).replace("CONFIG_B64", shlex.quote(encoded)).replace("WARM_FLAG", "1" if warm else "0").replace("WORKER_ENTRY", "warm_worker.py" if warm else "worker.py")
         tags = [{"Key": "Service", "Value": SERVICE}, {"Key": "GPUJob", "Value": token},
                 {"Key": "Name", "Value": "SoniTranslate temporary T4"}]
-        counter["launches"] += 1
-        put_json(counter_key, counter)
         requested_epoch = time.time()
         put_json(prefix + "lease.json", {"requested_epoch": requested_epoch})
         response = ec2.run_instances(
@@ -157,7 +226,12 @@ export LD_LIBRARY_PATH="$("$PY" -c 'import glob,sys; print(":".join(glob.glob(sy
             InstanceInitiatedShutdownBehavior="terminate",
             TagSpecifications=[{"ResourceType": kind, "Tags": tags} for kind in ("instance", "volume")])
         launched = response["Instances"][0]
-        put_json(prefix + "lease.json", {"instance_id": launched["InstanceId"], "requested_epoch": requested_epoch})
+        ledger=read_json(budget_key)
+        ledger["reservations"][token]["instance_id"]=launched["InstanceId"]
+        put_json(budget_key,ledger)
+        put_json(prefix + "lease.json", {"instance_id": launched["InstanceId"], "requested_epoch": requested_epoch, "warm": warm, "pool_token": token})
+        if warm:
+            put_json("control/warm.json",{"instance_id":launched["InstanceId"],"requested_epoch":requested_epoch,"pool_token":token,"active_token":token})
         return {"status": "launched", "instance_id": launched["InstanceId"]}
     if op == "poll":
         report = read_json(prefix + "report.json", {"status": "starting", "stage": "booting"})
@@ -171,6 +245,14 @@ export LD_LIBRARY_PATH="$("$PY" -c 'import glob,sys; print(":".join(glob.glob(sy
         return report
     if op == "close":
         lease = lease_for(token, prefix)
+        if lease and lease.get("warm") and read_json(prefix+"report.json",{}).get("status") == "complete":
+            pool=read_json("control/warm.json",{})
+            if pool.get("active_token") == token:
+                pool["active_token"]=None
+                put_json("control/warm.json",pool)
+            return {"terminated":False,"compute_stopped":False,"warm_released":True,
+                "lease_seconds_observed":max(0,time.time()-lease["requested_epoch"]),
+                "estimated_compute_usd":max(0,time.time()-lease["requested_epoch"])/3600*float(os.environ.get("GPU_HOURLY_USD",".526"))}
         terminated = True
         compute_stopped = True
         if lease:

@@ -43,6 +43,8 @@ class GpuClient:
                     Payload=json.dumps({"op": op, "token": token, **fields}).encode())
                 body = json.loads(response["Payload"].read())
                 if response.get("FunctionError"):
+                    if body.get("errorMessage") == "Monthly GPU budget exhausted":
+                        raise GpuUnavailable("Monthly GPU rental budget reached")
                     raise GpuUnavailable("GPU control plane rejected operation (" + str(body.get("errorType", "error")) + ")")
                 return body
             except Exception as error:
@@ -54,7 +56,7 @@ class GpuClient:
     def close(self, token):
         for _ in range(60):
             result = self.call("close", token)
-            if result["terminated"] or result.get("compute_stopped"):
+            if result["terminated"] or result.get("compute_stopped") or result.get("warm_released"):
                 emit("gpu_cleanup", **result)
                 return result
             self.sleep(2)
@@ -84,7 +86,7 @@ class GpuClient:
                 self.sleep(5)
             else:
                 raise GpuUnavailable("GPU queue deadline exceeded")
-            emit("gpu_launch_accepted", elapsed_seconds=self.clock() - start, instance_id=launched.get("instance_id"))
+            emit("gpu_launch_accepted", elapsed_seconds=self.clock() - start, instance_id=launched.get("instance_id"), warm_reused=launched.get("warm_reused", False))
             self.progress("Starting temporary GPU worker...")
             last = None
             while self.clock() < deadline:

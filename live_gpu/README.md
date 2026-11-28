@@ -13,7 +13,7 @@ Deploy in the already selected personal account and Oregon region:
 - One outbound-only security group with no inbound rules or SSH key pair on GPU workers.
 - A five-minute EventBridge expiry sweep. Workers also have a 25-minute local shutdown timer, terminate-on-shutdown, and delete-on-termination encrypted EBS volumes.
 
-The broker allows one pending/running/stopped service rental at a time and eight launch attempts per UTC day. It accepts no instance type, arbitrary command, inbound rule, IAM role or worker URL supplied by the site. The worker receives job-specific signed URLs and no IAM instance role or Gemini/Edge credentials. The broker recovers a missing lease record from resource tags before cleanup; it does not claim termination while an owned instance remains running.
+The broker allows one pending/running/stopped service rental at a time and a $20 monthly GPU rental estimate budget (UTC calendar months). It accepts no instance type, arbitrary command, inbound rule, IAM role or worker URL supplied by the site. The worker receives job-specific signed URLs and no IAM instance role or Gemini/Edge credentials. The broker recovers a missing lease record from resource tags before cleanup; it does not claim termination while an owned instance remains running.
 
 AWS `shutting-down` workers no longer incur instance compute charges and do not block the next rental. Cleanup reports `termination_pending` separately from confirmed termination, retains the artifact prefix until confirmation or its one-day expiration, and continues forced expiry sweeps. See the [AWS lifecycle documentation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html).
 
@@ -49,7 +49,7 @@ Before changing production source: verify no queued/processing jobs, record curr
 4. Validate delivered MP3 sample counts, SRT pairs, the hard 1.5x cap, compressed-video stream durations and ordinary authenticated downloads. Report estimates separately from posted billing.
 5. Verify no rental remains active, remove temporary benchmark copies, commit/push the accepted source and report actual deployment status. Do not infer readiness from a successful Git push or mocked tests.
 
-The previously observed public HTTP 413 for the large original is a separate upload-path limitation. Private staging can measure processing, but does not establish that large browser uploads work.
+The browser now sends media in authenticated 8 MiB chunks, then submits the completed upload ID to translation or optimisation. This avoids the CDN per-request body limit while retaining the configured 1 GiB file cap. Chunk retries are idempotent, uploads are bound to the session, offsets and total sizes are checked, disk usage is bounded, and abandoned partials expire after 24 hours. A complete 314 MB course passed public upload, hash verification and completed compression; its video and audio streams both measured 490.240 seconds. Legacy clients sending one large multipart request must adopt the chunk protocol.
 
 ## Disable / revoke
 
@@ -64,3 +64,15 @@ The app first requests Edge speech normally. Missing audio or a timeout can retr
 Provision with `python live_gpu/deploy_tts.py --account EXPECTED_ACCOUNT --output /private/operator/gpu-release`, then transfer the updated private configuration through the administrative connection. Package dependencies are built for Linux Python 3.12 in a temporary directory and are excluded from Git. Only the tested source is committed.
 
 Measured results and the existing public-upload limitation are recorded in [the accepted benchmark report](BENCHMARKS_2026-11-28.md). All six test rentals terminated, with no service EBS volumes remaining. Temporary job data was removed; the private controller and optional speech relay remain for future requests.
+
+## Preinstalled image, warm reuse and monthly guard
+
+The full warmed-worker acceptance run is tracked separately from the earlier cold-pipeline acceptance above.
+
+`build_image.py` uses a temporary CPU builder to install pinned software and public base-English transcription, English alignment and htdemucs model files. `image_setup.py` removes bootstrap URLs, cloud-init state and host identity before capture. No course audio, transcript, API key or AWS role is placed in the private AMI. The script stops the builder before capture and terminates it in cleanup. Other transcription sizes/languages may download their public models on first use. The AMI snapshot persists and has separate storage charges.
+
+The private warm runner executes jobs serially in one process, caching one transcription, alignment and separation model each. Each job still has isolated artifacts and signed URLs. A completed job releases its assignment, allowing a queued video to attach to the same instance. With no next job the worker exits after 60 seconds idle. The 25-minute shutdown guard and expiry sweep remain, and rentals older than 19 minutes receive no new assignments. This is finite on-demand reuse; no GPU is retained permanently. Spot is not enabled.
+
+The broker reserves 30 minutes of compute cost (the 25-minute guard plus one expiry sweep) before launch. It rejects a new reservation if the current UTC month's conservative baseline plus reservations would exceed $20. AWS termination timestamps reconcile completed rental estimates. Earlier pre-budget rentals are seeded conservatively. This replaces the daily launch cap; do not delete ledger objects to bypass the budget. This is an application-level compute estimate guard, not an AWS account billing cap: API, hosting, EBS/snapshot, IP, transfer, Lambda and taxes are separate. AWS billing and shutdown timing can differ from estimates.
+
+Use `benchmark_concurrent.py --base https://YOUR_SITE --chunk-upload ...` to exercise the public route with both full sources. `analyse_concurrent.py` reports whether both jobs actually shared an instance and whether the second assignment was warm. Job cost totals exclude the final idle interval; use AWS rental lifecycle timestamps for the whole rental estimate. Validation remains outside processing latency.
