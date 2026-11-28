@@ -136,7 +136,7 @@ class BrokerTests(unittest.TestCase):
         with patch.object(b, "read_json", return_value=None), patch.object(b, "instances", return_value=[instance]):
             result = b.handler({"op": "close", "token": "d" * 32}, None)
         self.assertFalse(result["terminated"])
-        b.ec2.terminate_instances.assert_called_once_with(InstanceIds=["i-owned"])
+        b.ec2.terminate_instances.assert_called_once_with(InstanceIds=["i-owned"], Force=True, SkipOsShutdown=True)
 
 
 if __name__ == "__main__":

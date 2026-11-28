@@ -61,7 +61,7 @@ def reap():
     expired = [i["InstanceId"] for i in instances()
                if time.time() - i["LaunchTime"].timestamp() > TTL]
     if expired:
-        ec2.terminate_instances(InstanceIds=expired)
+        ec2.terminate_instances(InstanceIds=expired, Force=True, SkipOsShutdown=True)
     return {"expired_terminated": len(expired)}
 
 
@@ -176,7 +176,7 @@ export LD_LIBRARY_PATH="$("$PY" -c 'import glob,sys; print(":".join(glob.glob(sy
             found = ec2.describe_instances(InstanceIds=[lease["instance_id"]])["Reservations"][0]["Instances"][0]
             terminated = found["State"]["Name"] == "terminated"
             if not terminated:
-                ec2.terminate_instances(InstanceIds=[lease["instance_id"]])
+                ec2.terminate_instances(InstanceIds=[lease["instance_id"]], Force=True, SkipOsShutdown=True)
             elapsed = max(60, time.time() - lease["requested_epoch"])
         else:
             elapsed = None
