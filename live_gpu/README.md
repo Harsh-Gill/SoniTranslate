@@ -35,7 +35,7 @@ python live_gpu/deploy.py --account EXPECTED_ACCOUNT --region us-west-2 \
   --subnet VERIFIED_SUBNET --ami VERIFIED_GPU_AMI --output /private/operator/gpu-release
 ```
 
-Credential output inside the Git checkout is rejected. `host-gpu.json` must be transferred over the existing private administrative connection to `/etc/sonitranslate/gpu.json`, with root ownership, the service group and mode 0640. Install the GPU client dependency from `live_site/requirements-gpu.txt` into the existing service environment; preserve the existing ML package versions.
+Credential output inside the Git checkout is rejected. `host-gpu.json` must be transferred over the existing private administrative connection to `/etc/sonitranslate/gpu.json`, with root ownership, the service group and mode 0640. Use `umask 022` when installing non-secret runtime packages so the service user can read them. Install the GPU client dependency from `live_site/requirements-gpu.txt` into the existing service environment; preserve the existing ML package versions.
 
 Before changing production source: verify no queued/processing jobs, record current source hashes, back up the intended source files and test the staged app against isolated data. Deploy only the reviewed `live_site` files. Preserve the existing secrets, database, media, service configuration and authentication. Restart in the idle window, verify login/languages/jobs/download routes, then run the full-course acceptance below. Restore the source backup and disable GPU configuration if the release fails.
 

@@ -16,7 +16,8 @@ BUCKET = os.environ.get("GPU_BUCKET", "")
 SERVICE = "sonitranslate-gpu-v1"
 TTL = 25 * 60
 ec2 = boto3.client("ec2", region_name=REGION)
-s3 = boto3.client("s3", region_name=REGION, config=Config(signature_version="s3v4"))
+s3 = boto3.client("s3", region_name=REGION, endpoint_url=f"https://s3.{REGION}.amazonaws.com",
+                  config=Config(signature_version="s3v4"))
 
 
 def read_json(key, default=None):
