@@ -204,6 +204,15 @@ class BrokerTests(unittest.TestCase):
             b.reap()
         b.ec2.terminate_instances.assert_called_once_with(InstanceIds=['i-idle'],Force=True,SkipOsShutdown=True)
 
+    def test_native_shutdown_without_timestamp_reconciles_conservatively(self):
+        b=self.broker
+        ledger={'baseline_usd':0,'reservations':{'a'*32:{'instance_id':'i-native','epoch':1000,'reserved_usd':.263,'hourly_usd':.526}}}
+        b.ec2.describe_instances.return_value={'Reservations':[{'Instances':[{'State':{'Name':'shutting-down'},'StateTransitionReason':'User initiated'}]}]}
+        with patch.object(b,'read_json',return_value=ledger),patch.object(b,'put_json'),patch.object(b.time,'time',return_value=1600):b.settle_budget()
+        value=ledger['reservations']['a'*32]
+        self.assertTrue(value['settled']);self.assertAlmostEqual(value['reserved_usd'],600/3600*.526)
+        self.assertEqual(value['settlement_basis'],'first_nonbillable_observation_upper_bound')
+
     def test_missing_lease_is_recovered_from_instance_tags_before_cleanup(self):
         import datetime
         b = self.broker

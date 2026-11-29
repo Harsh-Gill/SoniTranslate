@@ -106,10 +106,16 @@ def settle_budget():
             instance=found[0]["Instances"][0]
             if instance["State"]["Name"] not in ("shutting-down","terminated"):continue
             match=re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT",instance.get("StateTransitionReason",""))
-            if not match:continue
-            stop=dt.datetime.strptime(match[1],"%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
+            if match:
+                stop=dt.datetime.strptime(match[1],"%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
+                basis="aws_transition_timestamp"
+            else:
+                # Guest shutdown can omit a timestamp. This observation is a
+                # conservative bound, never an inferred earlier billing stop.
+                stop=time.time()
+                basis="first_nonbillable_observation_upper_bound"
             actual=max(60,stop-value["epoch"])/3600*value.get("hourly_usd",.526)
-            value.update(reserved_usd=actual,settled=True)
+            value.update(reserved_usd=actual,settled=True,settlement_basis=basis,compute_stop_upper_epoch=stop)
             changed=True
         if changed:put_json(key,ledger)
 

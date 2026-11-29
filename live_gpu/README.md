@@ -80,3 +80,9 @@ Use `benchmark_concurrent.py --base https://YOUR_SITE --chunk-upload ...` to exe
 Acceptance on 29 November 2026 (Hong Kong): both full courses passed all 44 audio/SRT checks through the public chunk uploader, with one shared rental and all three model-cache hits on the second task. See [the warm-worker acceptance report](WARM_BENCHMARK_2026-11-29.md). First-use cold snapshot/runtime loading remains substantial; preinstalling dependencies does not eliminate that cost.
 
 The warm runner reports its stopped state, initiates guest shutdown and exits without cached CUDA runtime destructors. The broker's scheduled expiry path also force-terminates an inactive pool that reports stopped, independently of guest Python cleanup. This fallback was exercised against the actual idle test rental. The hard lifetime guard remains active.
+
+## Interface repeat-test observer
+
+`benchmark_existing.py` monitors job IDs submitted through the browser, downloads completed archives, checks decoded durations, SRT structure/scripts, compression stream durations and source hashes, and records usage-priced estimates. It never submits or modifies a production job. Pass the session token and job metadata through stdin; keep all output outside the checkout.
+
+Deployment note, 29 November 2026: the native-shutdown accounting fallback in source is tested but **not deployed**. Production can return a shutdown reason without a timestamp, leaving a full conservative reservation instead of reconciling it. The source fallback settles at the first observed nonbillable state, an upper-bound estimate. Automatic approval review rejected deploying broker changes during an interface-only benchmark request. Benchmark cost observations use independent shutdown bounds; the live $20 guard remains conservative. Deployment of this accounting-only change requires separate authorization.
