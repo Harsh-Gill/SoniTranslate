@@ -434,6 +434,8 @@ def process_job(job_id: str):
 
 app = FastAPI(title="MarinePalsTranslate", version="1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.middleware("http")(SECURITY.middleware)
+from content import attach_content
+attach_content(app, get_db, require_auth)
 
 
 @app.on_event("startup")

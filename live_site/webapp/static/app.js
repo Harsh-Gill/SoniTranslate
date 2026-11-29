@@ -489,15 +489,6 @@ async function stageMedia(file, progress) {
     loadLanguages();
     loadJobs();
 
-    // ── Warn before leaving while jobs are running ──
-    window.addEventListener('beforeunload', (e) => {
-        if (hasActiveJobs) {
-            e.preventDefault();
-            e.returnValue = 'Translation jobs are still running. If you leave, they may fail. Are you sure?';
-            return e.returnValue;
-        }
-    });
-
 const actions = {selectAllLangs, deselectAllLangs, prevPage, nextPage, downloadAll, deleteJob, refreshJob};
 document.addEventListener('click', event => {
     const button = event.target.closest('[data-action]');

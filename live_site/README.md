@@ -21,3 +21,15 @@ node --check live_site/webapp/static/app.js
 ```
 
 Security tests need httpx as a test-only dependency. Credentials, job databases, uploads, outputs, model caches, private QA evidence and generated media are not included here.
+
+## Content Studio release — 30 November 2026 (Hong Kong)
+
+The live landing page is now the shared Content workspace, with separate Translate, Compress and Processing & downloads views. `webapp/content.py` adds authenticated content routes and additive `content_items` / `content_comments` tables in the existing SQLite database. No credentials, job tables or existing media were replaced.
+
+A course has a title, owner, stage, due date, brief/source links and up to 100 ordered text storyboard scenes (visual, narration and planned duration). Comments are append-only in this first version. Storyboards export as plain text. Save revisions reject stale edits with HTTP 409 instead of overwriting another teammate. Switching workspace views retains the editor; switching courses or closing the page warns about unsaved changes. Submitted processing jobs continue on the server.
+
+Use the current shared login. Comment names are explicitly self-reported; there are no individual identities, per-user permissions, automatic notifications, media annotations or simultaneous document editing in this release. Reopen a course or reload to see another teammate's latest updates. The sample “Team onboarding — example course” explains the basic workflow.
+
+Focused validation: two content integration tests passed (persistence across restart, optimistic concurrency, comments, auth, invalid/bounded payloads and missing records); five existing security tests passed, including the unfinished-compression download guard. JavaScript syntax and Python compilation passed. Live browser creation, saving, reordering and comment persistence after reload passed; all four navigation views rendered. Live authentication, cross-site rejection, 22-language inventory and an existing attachment download passed. No new paid GPU workload was needed; prior full-course pipeline acceptance remains applicable.
+
+The completed-compression guard is now deployed: processing files stay hidden and direct/ZIP requests receive HTTP 409 until completion. Source and SQLite backups were taken before the idle-window restart. Retain the additive content tables on a source rollback; do not overwrite newer team content with an older database backup. Private evidence and rollback files are outside Git.
