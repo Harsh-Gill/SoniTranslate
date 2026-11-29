@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>MarinePals Content Studio</title>
+    <title>MarinePalsTranslate</title>
     <style>
         :root {
             --bg: #f4f5f7;
@@ -344,69 +344,32 @@
             vertical-align: middle;
             margin-right: 6px;
         }
-
-        [hidden] { display: none !important; }
-        :root { --accent:#185e69; --accent-hover:#104952; --bg:#f5f6f3; --text:#1b3035; --text2:#647579; --border:#dce3df; }
-        .header { padding:20px 4%; }
-        .header h1 { background:none; -webkit-text-fill-color:initial; color:var(--text); font-size:20px; letter-spacing:-.6px; }
-        .header h1 span { font-weight:400; color:var(--text2); margin-left:8px; }
-        .container { max-width:1320px; padding:32px; }
-        .workspace-intro { margin:8px 0 28px; }
-        .workspace-intro h2 { font-size:30px; letter-spacing:-1px; margin:5px 0; }
-        .workspace-intro p,.content-toolbar p,.shared-note { color:var(--text2); }
-        .eyebrow { font-size:11px; font-weight:700; letter-spacing:2px; }
-        .workspace-nav { display:flex; gap:8px; flex-wrap:wrap; border-bottom:1px solid var(--border); padding-bottom:16px; margin-bottom:28px; }
-        .workspace-nav button { background:transparent; border:0; border-radius:7px; padding:11px 18px; color:var(--text2); cursor:pointer; font:inherit; font-weight:600; }
-        .workspace-nav button[aria-pressed="true"] { background:var(--accent); color:white; }
-        .content-toolbar { display:flex; justify-content:space-between; gap:16px; align-items:center; margin-bottom:12px; }
-        .shared-note { font-size:12px; margin-bottom:20px; }
-        .content-layout { display:grid; grid-template-columns:290px minmax(0,1fr); gap:24px; }
-        #contentWorkspace input,#contentWorkspace select,#contentWorkspace textarea { width:100%; padding:10px 12px; border:1px solid var(--border); border-radius:7px; background:white; color:var(--text); font:inherit; margin:4px 0 12px; }
-        #contentWorkspace textarea { resize:vertical; min-height:90px; }
-        #contentWorkspace label { display:block; }
-        .content-entry { text-align:left; display:block; width:100%; background:white; border:1px solid var(--border); padding:15px; margin-top:10px; border-radius:9px; color:var(--text); cursor:pointer; }
-        .content-entry[aria-pressed="true"] { border:2px solid var(--accent); padding:14px; }
-        .content-entry strong,.content-entry small { display:block; overflow-wrap:anywhere; }
-        .content-entry small { color:var(--text2); margin-top:4px; }
-        .stage-label { display:inline-block; background:var(--surface2); padding:2px 8px; border-radius:4px; font-size:11px; margin-top:8px; }
-        .content-editor { min-height:330px; }
-        .content-editor h3 { margin:24px 0 12px; font-size:16px; }
-        .scene { border-top:1px solid var(--border); padding-top:16px; margin-top:16px; }
-        .scene-tools { display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap; }
-        .scene-tools strong { margin-right:auto; }
-        .content-actions { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:16px 0; }
-        .comment { padding:14px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
-        .comment p { white-space:pre-wrap; }
-        .comment small { color:var(--text2); }
-        .running-notice { background:#e4efec; color:var(--accent); padding:10px 24px; text-align:center; font-size:13px; }
-        button:focus-visible,a:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
-        #contentNotice { padding:12px 0; }
-        @media(max-width:780px) { .content-layout { grid-template-columns:1fr; } .container { padding:18px; } .header .tag { display:none; } .workspace-intro h2 { font-size:25px; } .header h1 span { display:block; margin:0; font-size:13px; } }
     </style>
 </head>
 <body>
 
-<div id="activeJobsBanner" class="running-notice" style="display:none"><span id="activeJobsCount"></span> · Jobs continue on the server. Return here for downloads.</div>
+<!-- ── Active-job warning banner (shown while jobs are processing) ── -->
+<div id="activeJobsBanner" style="display:none;position:sticky;top:0;z-index:1000;background:#b91c1c;color:#fff;padding:14px 20px;font-weight:600;text-align:center;font-size:15px;box-shadow:0 2px 8px rgba(0,0,0,0.2);animation:pulse 2s ease-in-out infinite;">
+    ⚠️  <span id="activeJobsCount">Translation in progress</span> — <strong>do NOT refresh or close this tab</strong>. Doing so may cancel the job.
+</div>
+<style>
+    @keyframes pulse {
+        0%, 100% { background: #b91c1c; }
+        50%      { background: #dc2626; }
+    }
+</style>
+
 <div class="header">
-    <h1>MarinePals <span>Content Studio</span></h1>
-    <span class="tag">Team workspace</span>
+    <h1>MarinePalsTranslate</h1>
+    <span class="tag">Audio Translator</span>
     <a href="/logout" style="margin-left:auto;font-size:13px;color:var(--text2);text-decoration:none;padding:6px 14px;border:1px solid var(--border);border-radius:6px;">Logout</a>
 </div>
 
 <div class="container">
-<section class="workspace-intro"><p class="eyebrow">FROM IDEA TO DELIVERY</p><h2>Your content, moving forward.</h2><p>Plan courses with your team, then translate and prepare them for delivery.</p></section>
-<nav class="workspace-nav" aria-label="Workspace"><button data-view="content" aria-pressed="true">Content workspace</button><button data-view="translate" aria-pressed="false">Translate</button><button data-view="compress" aria-pressed="false">Compress</button><button data-view="jobs" aria-pressed="false">Processing & downloads</button></nav>
-<section id="contentWorkspace">
-<div class="content-toolbar"><div><h2>Content library</h2><p>Track each course from its first idea to publication.</p></div><button class="btn btn-primary" id="newContent">New content</button></div>
-<p class="shared-note">Shared team access · Names on comments are entered by the author.</p>
-<div class="content-layout"><div><label for="contentSearch">Search courses</label><input id="contentSearch" placeholder="Search title or owner"><label for="contentStageFilter">Stage</label><select id="contentStageFilter"><option value="">All stages</option></select><div id="contentList" aria-live="polite"></div></div>
-<div class="card content-editor" id="contentEditor"><h2>A clear place for every course</h2><p>Select a course to see its brief, storyboard and team discussion. Start with New content to add your first course.</p></div></div>
-<p id="contentNotice" role="status" aria-live="polite"></p>
-</section>
 
     <!-- ── Upload Form ──────────────────────────── -->
-    <div class="card" id="translatePanel" hidden>
-        <h2>Translate a course</h2>
+    <div class="card">
+        <h2><span class="icon">🎵</span> New Translation Job</h2>
 
         <form id="jobForm" enctype="multipart/form-data">
             <!-- File upload -->
@@ -546,10 +509,12 @@
     </div>
 
     <!-- ── Optimise-only Form (no translation) ──── -->
-    <div class="card" id="compressPanel" hidden>
-        <h2>Compress media</h2>
+    <div class="card">
+        <h2><span class="icon">📦</span> Optimise Media (no translation)</h2>
         <p style="font-size: 13px; color: var(--text2); margin: 0 0 14px 0;">
-            Choose Fast for everyday delivery or Smallest file when download size matters more than processing time. Your original upload is preserved.
+            Re-encodes a video to <strong>h264 CRF 28</strong> + AAC 64k mono, or audio to
+            <strong>MP3 64k mono</strong>. Massive size savings while keeping playback compatibility.
+            Original is kept if the encode somehow ends up bigger.
         </p>
         <form id="optimiseForm" enctype="multipart/form-data">
             <label for="optProfile">Compression profile</label>
@@ -579,8 +544,8 @@
     </div>
 
     <!-- ── Jobs List ────────────────────────────── -->
-    <div class="card" id="jobsPanel" hidden>
-        <h2>Processing & downloads</h2>
+    <div class="card">
+        <h2><span class="icon">📋</span> Jobs</h2>
 
         <!-- Search & Filter Bar -->
         <div style="display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap;">
@@ -618,7 +583,6 @@
 </div>
 
 <script src="/static/app.js" defer></script>
-<script src="/static/content.js" defer></script>
 
 </body>
 </html>

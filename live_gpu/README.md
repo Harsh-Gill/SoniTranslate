@@ -91,3 +91,5 @@ Full interface repeat results, costs and the separately tested but undeployed pa
 
 
 Release update, 30 November 2026 (Hong Kong): the user explicitly authorized production deployment. The tested native-shutdown accounting fallback is now deployed and code-hash verified; existing Lambda configuration, concurrency, worker archive and $20 monthly guard were preserved. Reconciliation completed without launching a GPU. Historical rentals whose instance metadata is no longer returned retain their conservative reservation. The earlier approval restriction and undeployed status above describe the 29 November interface-only benchmark, not this release. The completed-compression download guard and shared Content Studio are also live; see `../live_site/README.md`.
+
+30 November 2026 follow-up: the content workspace was deferred at the user's request and the original app interface restored. The GPU rental release, accounting fallback and completed-compression download guard remain live. No GPU infrastructure or cost settings were rolled back.
