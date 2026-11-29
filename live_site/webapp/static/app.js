@@ -328,13 +328,28 @@ async function stageMedia(file, progress) {
         const button = document.querySelector(`[data-action="toggleFiles"][data-job-id="${jobId}"]`);
         if (button) button.setAttribute('aria-expanded', String(expandedJobs.has(jobId)));
     }
+    function compressionValues(job) {
+        if (!['optimise', 'combined'].includes(job.job_type)) return {reduction:'—', duration:'—', note:'Compression not requested'};
+        if (['queued','processing'].includes(job.status)) return {reduction:'Pending', duration:'Pending', note:''};
+        const summary = job.progress || '';
+        const savings = summary.match(/(\d+(?:\.\d+)?)% smaller/);
+        const duration = summary.match(/Δdur\s*([+-]?\d+(?:\.\d+)?)s/);
+        const kept = /kept original|original retained/i.test(summary);
+        const failed = /compression failed/i.test(summary);
+        const seconds = duration ? Number(duration[1]) : null;
+        return {
+            reduction:savings ? `${savings[1]}%` : kept ? '0%' : 'Not recorded',
+            duration:seconds === null ? 'Not recorded' : seconds === 0 ? '0.000 s' : `${seconds > 0 ? '+' : ''}${seconds.toFixed(3)} s`,
+            note:failed ? 'Compression failed' : kept ? 'Original kept: already smaller' : seconds === 0 ? 'Same duration as original' : ''
+        };
+    }
     function renderJobs(jobs) {
         const container = document.getElementById('jobsList');
         if (!jobs.length) {
             container.innerHTML = '<div class="empty-state">No jobs match this view.</div>';
             return;
         }
-        container.innerHTML = `<div class="jobs-table-wrap"><table class="jobs-table"><caption class="defaults-note">Recent jobs · newest first</caption><thead><tr><th scope="col">File name</th><th scope="col">Operation</th><th scope="col">Status and progress</th><th scope="col">Compression result</th><th scope="col">Submitted</th><th scope="col">Downloads & actions</th></tr></thead><tbody>${jobs.map(job => {
+        container.innerHTML = `<div class="jobs-table-wrap"><table class="jobs-table"><caption class="defaults-note">Recent jobs · newest first</caption><thead><tr><th scope="col">File name</th><th scope="col">Operation</th><th scope="col">Status and progress</th><th scope="col">File size reduced<small>Compared with original</small></th><th scope="col">File duration change<small>Compressed − original</small></th><th scope="col">Submitted</th><th scope="col">Downloads & actions</th></tr></thead><tbody>${jobs.map(job => {
             const optimise = job.job_type === 'optimise';
             const targets = (job.target_langs || '').split(',').filter(Boolean);
             const completed = (job.completed_langs || '').split(',').filter(Boolean);
@@ -345,7 +360,7 @@ async function stageMedia(file, progress) {
             const date = job.created_at ? new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(job.created_at) ? job.created_at : job.created_at+'Z').toLocaleString() : '—';
             const displayName = (job.filename || '').replace(/^[a-f0-9]+_/, '');
             const backend = job.compute_backend === 'gpu' ? 'GPU' : job.compute_backend === 'gpu_requested' ? 'GPU requested' : 'CPU';
-            const compressionResult = !active && (optimise || job.job_type === 'combined') ? job.progress || '—' : '—';
+            const compression = compressionValues(job);
             const progress = active ? job.progress || 'Waiting to start…' : optimise ? '' : `${completed.length}/${targets.length} languages complete${failed.length ? ` · ${failed.length} failed` : ''}`;
             const detailButton = `<button class="btn btn-sm" data-action="toggleFiles" data-job-id="${job.id}" aria-expanded="${expandedJobs.has(job.id)}" aria-controls="files-${job.id}">View details</button>`;
             const actions = files.length > 1 ? `<a class="btn btn-sm btn-download-all" href="/api/jobs/${job.id}/download-all" download>Download ZIP</a><button class="btn btn-sm" data-action="toggleFiles" data-job-id="${job.id}" aria-expanded="${expandedJobs.has(job.id)}" aria-controls="files-${job.id}">View details (${files.length} files)</button>` : files.length === 1 ? `<a class="btn btn-sm btn-download-all" href="${escapeHtml(files[0].url)}" download>Download · ${Number(files[0].size_mb)} MB</a>` : '<small>Not available yet</small>';
@@ -356,7 +371,7 @@ async function stageMedia(file, progress) {
                 return `<a href="${escapeHtml(file.url)}" download title="${escapeHtml(file.name)}"><span>${escapeHtml(label)}</span><small>${Number(file.size_mb)} MB</small></a>`;
             }).join('');
             const detail = `<dl class="job-detail"><div><dt>Full file name</dt><dd>${escapeHtml(displayName)}</dd></div><div><dt>Submitted</dt><dd>${escapeHtml(date)}</dd></div><div><dt>Job ID</dt><dd>${escapeHtml(job.id)}</dd></div><div><dt>Status and progress</dt><dd>${escapeHtml(progress || job.status)}</dd></div><div><dt>Completed languages</dt><dd>${escapeHtml(completed.join(', ') || 'None yet')}</dd></div><div><dt>Failed languages</dt><dd>${escapeHtml(failed.join(', ') || 'None')}</dd></div></dl>`;
-            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span><small>${escapeHtml(job.id)}</small></td><td>${optimise ? 'Compression' : `${job.job_type === 'combined' ? 'Translate + compress' : 'Translation'} · ${targets.length} languages`}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><div class="progress-text">${escapeHtml(progress)}</div>${job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td class="compression-result">${escapeHtml(compressionResult)}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${actions}${files.length > 1 ? '' : detailButton}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${`<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="6">${detail}<div class="files-grid">${links}</div></td></tr>`}`;
+            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span><small>${escapeHtml(job.id)}</small></td><td>${optimise ? 'Compression' : `${job.job_type === 'combined' ? 'Translate + compress' : 'Translation'} · ${targets.length} languages`}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><div class="progress-text">${escapeHtml(progress)}</div>${job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td class="compression-result"><strong>${escapeHtml(compression.reduction)}</strong>${compression.note && !compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td class="compression-result"><span class="duration-value">${escapeHtml(compression.duration)}</span>${compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${actions}${files.length > 1 ? '' : detailButton}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${`<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="7">${detail}<div class="files-grid">${links}</div></td></tr>`}`;
         }).join('')}</tbody></table></div>`;
     }
 
