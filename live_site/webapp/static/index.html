@@ -344,21 +344,40 @@
             vertical-align: middle;
             margin-right: 6px;
         }
+
+        .defaults-note { color:var(--text2); font-size:13px; margin:12px 0; }
+        .advanced { margin:14px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
+        .advanced summary { padding:12px 0; font-size:13px; font-weight:600; cursor:pointer; color:var(--text2); }
+        .advanced-body { padding:8px 0 18px; }
+        .jobs-table-wrap { overflow-x:auto; }
+        .jobs-table { width:100%; border-collapse:collapse; text-align:left; font-size:13px; min-width:740px; }
+        .jobs-table th { color:var(--text2); font-size:11px; text-transform:uppercase; letter-spacing:.5px; background:var(--surface2); padding:12px; font-weight:600; }
+        .jobs-table td { border-bottom:1px solid var(--border); padding:14px 12px; vertical-align:top; }
+        .jobs-table .file-title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; width:240px; max-width:240px; overflow-wrap:anywhere; font-weight:600; }
+        .jobs-table small { display:block; color:var(--text2); margin-top:4px; font-size:11px; }
+        .jobs-table .table-actions { display:flex; gap:6px; flex-wrap:wrap; min-width:170px; }
+        .jobs-table .progress-text { max-width:240px; margin:6px 0; overflow-wrap:anywhere; font-size:12px; }
+        .jobs-table .files-row td { background:var(--surface2); padding:16px; }
+        .files-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:8px; }
+        .files-grid a { display:flex; justify-content:space-between; gap:8px; padding:9px 12px; background:var(--surface); border:1px solid var(--border); border-radius:6px; color:var(--accent); text-decoration:none; overflow-wrap:anywhere; }
+        .jobs-table .progress-text { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+        @media(max-width:800px) {
+            .jobs-table { min-width:600px; }
+            .jobs-table th:nth-child(4),.jobs-table td:nth-child(4) { display:none; }
+            .jobs-table td[colspan] { display:table-cell; }
+            .jobs-table th,.jobs-table td { padding:12px 8px; }
+            .jobs-table .file-title { width:155px; max-width:155px; }
+            .jobs-table .table-actions { min-width:100px; }
+            .jobs-table .progress-text { max-width:130px; }
+        }
+        .running-banner { background:#edf3fb; color:var(--blue); padding:10px 24px; text-align:center; font-size:13px; }
+        [hidden] { display:none !important; }
+        .lang-pill { font:inherit; color:var(--text); }
     </style>
 </head>
 <body>
 
-<!-- ── Active-job warning banner (shown while jobs are processing) ── -->
-<div id="activeJobsBanner" style="display:none;position:sticky;top:0;z-index:1000;background:#b91c1c;color:#fff;padding:14px 20px;font-weight:600;text-align:center;font-size:15px;box-shadow:0 2px 8px rgba(0,0,0,0.2);animation:pulse 2s ease-in-out infinite;">
-    ⚠️  <span id="activeJobsCount">Translation in progress</span> — <strong>do NOT refresh or close this tab</strong>. Doing so may cancel the job.
-</div>
-<style>
-    @keyframes pulse {
-        0%, 100% { background: #b91c1c; }
-        50%      { background: #dc2626; }
-    }
-</style>
-
+<div id="activeJobsBanner" class="running-banner" style="display:none"><span id="activeJobsCount"></span> · Jobs continue on the server. Return here for downloads.</div>
 <div class="header">
     <h1>MarinePalsTranslate</h1>
     <span class="tag">Audio Translator</span>
@@ -369,7 +388,7 @@
 
     <!-- ── Upload Form ──────────────────────────── -->
     <div class="card">
-        <h2><span class="icon">🎵</span> New Translation Job</h2>
+        <h2>Translate & compress</h2>
 
         <form id="jobForm" enctype="multipart/form-data">
             <!-- File upload -->
@@ -384,6 +403,9 @@
                 </div>
             </div>
 
+            <p class="defaults-note" id="translationDefaults">Translate into all 22 languages · MP3 audio + subtitles</p>
+<details class="advanced"><summary>Advanced settings</summary><div class="advanced-body">
+            <div class="form-grid"><div class="form-group"><label for="workflowMode">What to create</label><select id="workflowMode"><option value="both" selected>Translation + compression (default)</option><option value="translate">Translation only</option><option value="optimise">Compression only</option></select></div><div class="form-group"><label for="optProfile">Compression profile</label><select id="optProfile"><option value="smallest" selected>Smallest file (default)</option><option value="fast">Fast</option></select></div></div>
             <!-- Optional SRT upload -->
             <div class="form-group full" style="margin-bottom: 16px;">
                 <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
@@ -497,9 +519,10 @@
                 </div>
             </div>
 
+            </div></details>
             <div style="margin-top: 20px; display: flex; gap: 12px; align-items: center;">
                 <button type="submit" class="btn btn-primary" id="submitBtn" disabled>
-                    Start Translation
+                    Translate & compress
                 </button>
                 <span id="submitHint" style="font-size: 13px; color: var(--text2);">
                     Upload a file and select at least one language
@@ -508,50 +531,15 @@
         </form>
     </div>
 
-    <!-- ── Optimise-only Form (no translation) ──── -->
-    <div class="card">
-        <h2><span class="icon">📦</span> Optimise Media (no translation)</h2>
-        <p style="font-size: 13px; color: var(--text2); margin: 0 0 14px 0;">
-            Re-encodes a video to <strong>h264 CRF 28</strong> + AAC 64k mono, or audio to
-            <strong>MP3 64k mono</strong>. Massive size savings while keeping playback compatibility.
-            Original is kept if the encode somehow ends up bigger.
-        </p>
-        <form id="optimiseForm" enctype="multipart/form-data">
-            <label for="optProfile">Compression profile</label>
-            <select id="optProfile"><option value="fast">Fast</option><option value="smallest">Smallest file (slower)</option></select>
-            <div class="form-group full" style="margin-bottom: 14px;">
-                <div class="drop-zone" id="optDropZone" style="padding: 18px 24px;">
-                    <input type="file" id="optFileInput"
-                           accept=".mp4,.mkv,.avi,.mov,.webm,.flv,.mp3,.wav,.ogg,.flac,.m4a,.aac,.wma" />
-                    <div style="display: flex; align-items: center; gap: 10px; justify-content: center; flex-wrap: wrap;">
-                        <span style="font-size: 22px;">⚡</span>
-                        <span style="font-size: 13px; color: var(--text2);">
-                            Drop a video/audio file here or <strong>click to browse</strong>
-                        </span>
-                    </div>
-                    <div class="filename" id="optFileName"></div>
-                </div>
-            </div>
-            <div style="display: flex; gap: 12px; align-items: center;">
-                <button type="submit" class="btn btn-primary" id="optSubmitBtn" disabled>
-                    Optimise
-                </button>
-                <span id="optSubmitHint" style="font-size: 13px; color: var(--text2);">
-                    Upload a file to enable
-                </span>
-            </div>
-        </form>
-    </div>
-
     <!-- ── Jobs List ────────────────────────────── -->
     <div class="card">
-        <h2><span class="icon">📋</span> Jobs</h2>
+        <h2>Jobs & downloads</h2>
 
         <!-- Search & Filter Bar -->
         <div style="display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap;">
-            <input type="text" id="jobSearch" placeholder="Search by filename..."
+            <input type="text" id="jobSearch" aria-label="Search jobs" placeholder="Search by filename..."
                    style="flex: 1; min-width: 200px; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 13px; color: var(--text); outline: none;" />
-            <select id="jobStatusFilter"
+            <select id="jobStatusFilter" aria-label="Filter by status"
                     style="background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 13px; color: var(--text); cursor: pointer;">
                 <option value="">All statuses</option>
                 <option value="queued">Queued</option>
@@ -564,8 +552,7 @@
 
         <div id="jobsList" class="jobs-list">
             <div class="empty-state">
-                <div class="icon">🔇</div>
-                <div>No translation jobs yet. Upload a file to get started.</div>
+                <div>Loading jobs…</div>
             </div>
         </div>
 

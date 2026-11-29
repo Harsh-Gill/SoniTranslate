@@ -32,17 +32,18 @@ async function stageMedia(file, progress) {
     async function loadLanguages() {
         const res = await fetch('/api/languages');
         const langs = await res.json();
-        langs.forEach(l => LANGUAGES.push(l));
+        langs.forEach(l => { LANGUAGES.push(l); selectedLangs.add(l.code); });
         renderLangs();
+        checkReady();
     }
 
     function renderLangs() {
         const grid = document.getElementById('langGrid');
         grid.innerHTML = LANGUAGES.map(l => `
-            <div class="lang-pill ${selectedLangs.has(l.code) ? 'selected' : ''}"
+            <button type="button" class="lang-pill ${selectedLangs.has(l.code) ? 'selected' : ''}" aria-pressed="${selectedLangs.has(l.code)}"
                  data-code="${l.code}">
                 ${l.name} <span style="color: var(--text2); font-size:11px;">(${l.code})</span>
-            </div>
+            </button>
         `).join('');
 
         grid.querySelectorAll('.lang-pill').forEach(pill => {
@@ -139,13 +140,18 @@ async function stageMedia(file, progress) {
         srtDropZone.style.background = '';
     }
 
+    let submitting = false;
     function checkReady() {
+        const mode = document.getElementById('workflowMode').value;
+        const profile = document.getElementById('optProfile').value === 'smallest' ? 'smallest file' : 'fast compression';
+        document.getElementById('translationDefaults').textContent = mode === 'optimise' ? `Compress media · ${profile}` : `${selectedLangs.size} languages · ${document.getElementById('outputFormat').value.toUpperCase()} audio + subtitles${mode === 'both' ? ` + compressed source (${profile})` : ''}`;
         const btn = document.getElementById('submitBtn');
         const hint = document.getElementById('submitHint');
-        const ready = uploadedFile && selectedLangs.size > 0;
-        btn.disabled = !ready;
+        const ready = uploadedFile && (mode === 'optimise' || selectedLangs.size > 0);
+        btn.disabled = submitting || !ready;
+        btn.textContent = mode === 'both' ? 'Translate & compress' : mode === 'optimise' ? 'Compress media' : 'Translate';
         if (!uploadedFile) hint.textContent = 'Upload a file to continue';
-        else if (selectedLangs.size === 0) hint.textContent = 'Select at least one language';
+        else if (mode !== 'optimise' && selectedLangs.size === 0) hint.textContent = 'Select at least one language';
         else hint.textContent = `${selectedLangs.size} language(s) selected`;
     }
 
@@ -164,6 +170,9 @@ async function stageMedia(file, progress) {
         btn.disabled = true;
         btn.textContent = 'Uploading...';
 
+        submitting = true;
+        const mode = document.getElementById('workflowMode').value;
+        const profile = document.getElementById('optProfile').value;
         const formData = new FormData();
 
         if (uploadedSrt) formData.append('srt_file', uploadedSrt);
@@ -180,7 +189,10 @@ async function stageMedia(file, progress) {
 
         try {
             formData.append('upload_id', await stageMedia(uploadedFile, percent => { btn.textContent = `Uploading ${percent}%`; }));
-            const res = await fetch('/api/jobs', { method: 'POST', body: formData });
+            formData.append('workflow', mode === 'both' ? 'both' : 'translate');
+            formData.append('compression_profile', profile);
+            formData.append('profile', profile);
+            const res = await fetch(mode === 'optimise' ? '/api/optimise' : '/api/jobs', { method: 'POST', body: formData });
             if (!res.ok) {
                 const err = await res.json();
                 alert('Error: ' + (err.detail || 'Unknown error'));
@@ -199,6 +211,7 @@ async function stageMedia(file, progress) {
         } catch (err) {
             alert('Network error: ' + err.message);
         } finally {
+            submitting = false;
             btn.textContent = 'Start Translation';
             checkReady();
         }
@@ -254,7 +267,12 @@ async function stageMedia(file, progress) {
 
             const res = await fetch('/api/jobs?' + params.toString());
             const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Could not load jobs');
             totalJobs = data.total;
+            if (currentOffset >= totalJobs && currentOffset > 0) {
+                currentOffset = Math.max(0, Math.ceil(totalJobs / PAGE_SIZE) - 1) * PAGE_SIZE;
+                return loadJobs();
+            }
             renderJobs(data.jobs);
             renderPagination();
 
@@ -279,6 +297,7 @@ async function stageMedia(file, progress) {
             pollTimer = setInterval(loadJobs, hasActiveJobs ? 3000 : 15000);
         } catch (err) {
             console.error('Failed to load jobs:', err);
+            document.getElementById('jobsInfo').textContent = 'Could not refresh jobs. Please reload or sign in again.';
         }
     }
 
@@ -301,94 +320,41 @@ async function stageMedia(file, progress) {
         document.getElementById('nextPageBtn').disabled = currentOffset + PAGE_SIZE >= totalJobs;
     }
 
+    const expandedJobs = new Set();
+    function toggleFiles(jobId) {
+        if (expandedJobs.has(jobId)) expandedJobs.delete(jobId); else expandedJobs.add(jobId);
+        const row = document.getElementById('files-' + jobId);
+        if (row) row.hidden = !expandedJobs.has(jobId);
+        const button = document.querySelector(`[data-action="toggleFiles"][data-job-id="${jobId}"]`);
+        if (button) button.setAttribute('aria-expanded', String(expandedJobs.has(jobId)));
+    }
     function renderJobs(jobs) {
         const container = document.getElementById('jobsList');
-
         if (!jobs.length) {
-            container.innerHTML = `
-                <div class="empty-state">
-                    <div class="icon">🔇</div>
-                    <div>No translation jobs yet. Upload a file to get started.</div>
-                </div>`;
+            container.innerHTML = '<div class="empty-state">No jobs match this view.</div>';
             return;
         }
-
-        container.innerHTML = jobs.map(job => {
-            const isOptimise = job.job_type === 'optimise';
-            const targetLangs = (job.target_langs || '').split(',').filter(Boolean);
-            const completed = job.completed_langs ? job.completed_langs.split(',').filter(Boolean) : [];
-            const failed = job.failed_langs ? job.failed_langs.split(',').filter(Boolean) : [];
-            const total = isOptimise ? 1 : targetLangs.length;
-            const done = completed.length + failed.length;
-            const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-
-            // Strip the job ID prefix from the display filename
-            const displayName = job.filename.replace(/^[a-f0-9]+_/, '');
-
-            const createdDate = job.created_at ? new Date(job.created_at).toLocaleString() : '';
-
-            let progressSection = '';
-            if (job.status === 'processing' || job.status === 'queued') {
-                const progressMsg = job.progress || (job.status === 'queued' ? 'Waiting to start...' : 'Working...');
-                progressSection = `
-                    <div class="progress-text"><span class="spinner"></span>${escapeHtml(progressMsg)}</div>
-                    <div class="progress-bar-bg"><div class="progress-bar-fill" style="width: ${pct}%"></div></div>
-                `;
-            }
-
-            let outputSection = '';
-            if (job.output_files && job.output_files.length) {
-                outputSection = `
-                    <div class="output-files">
-                        ${job.output_files.map(f => `
-                            <a class="output-file" href="${escapeHtml(f.url)}" download>
-                                ⬇ ${escapeHtml(f.name)}
-                                <span class="size">${f.size_mb} MB</span>
-                            </a>
-                        `).join('')}
-                    </div>
-                `;
-            }
-
-            return `
-                <div class="job-card" id="job-${job.id}">
-                    <div class="job-header">
-                        <div class="job-title">${escapeHtml(displayName)}</div>
-                        <span class="status-badge status-${job.status}">${job.status}</span>
-                    </div>
-                    <div class="job-meta">
-                        <span>${job.compute_backend === "gpu" ? "GPU processed" : job.compute_backend === "gpu_requested" ? "GPU requested" : "CPU"}</span>
-                        ${isOptimise
-                            ? `<span title="Optimise-only job (no translation)">📦 Optimise</span>
-                               <span>📅 ${createdDate}</span>`
-                            : `<span>🌐 ${targetLangs.length} languages</span>
-                               <span>🎤 ${job.voice_mode}</span>
-                               <span>🧠 ${job.whisper_model}</span>
-                               <span>📅 ${createdDate}</span>
-                               ${job.remove_vocals ? '<span>🎵 Vocals removed</span>' : ''}
-                               ${job.srt_filename ? '<span title="Whisper skipped — custom SRT used">📝 Custom SRT</span>' : ''}
-                               ${job.translation_engine && job.translation_engine !== 'google' ? `<span title="Translation engine">🤖 ${job.translation_engine === 'openrouter' ? 'Grok' : job.translation_engine === 'gemini' ? 'Gemini Flash-Lite' : job.translation_engine}</span>` : '<span>🌐 Google Translate</span>'}`
-                        }
-                    </div>
-                    ${progressSection}
-                    ${(job.status === 'completed' || job.status === 'partial') && !isOptimise ? `
-                        <div style="font-size: 12px; color: var(--text2); margin-bottom: 4px;">
-                            ✅ ${completed.length} completed${failed.length ? ` · ❌ ${failed.length} failed` : ''}
-                        </div>
-                    ` : ''}
-                    ${isOptimise && job.status === 'completed' && job.progress ? `
-                        <div style="font-size: 12px; color: var(--text2); margin-bottom: 4px;">✅ ${escapeHtml(job.progress)}</div>
-                    ` : ''}
-                    ${job.error ? `<div style="font-size: 13px; color: var(--red);">${escapeHtml(job.error)}</div>` : ''}
-                    ${outputSection}
-                    <div class="job-actions">
-                        ${(job.output_files && job.output_files.length > 1) ? `<button class="btn btn-sm btn-download-all" data-action="downloadAll" data-job-id="${job.id}">⬇ Download All (${job.output_files.length} files)</button>` : ''}
-                        <button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}">Delete</button>
-                        ${(job.status === 'processing' || job.status === 'queued') ? '' : `<button class="btn btn-sm" style="background: var(--surface); border: 1px solid var(--border); color: var(--text);" data-action="refreshJob" data-job-id="${job.id}">Refresh</button>`}
-                    </div>
-                </div>
-            `;
-        }).join('');
+        container.innerHTML = `<div class="jobs-table-wrap"><table class="jobs-table"><caption class="defaults-note">Recent jobs · newest first</caption><thead><tr><th scope="col">File</th><th scope="col">Task</th><th scope="col">Status / progress</th><th scope="col">Created</th><th scope="col">Downloads & actions</th></tr></thead><tbody>${jobs.map(job => {
+            const optimise = job.job_type === 'optimise';
+            const targets = (job.target_langs || '').split(',').filter(Boolean);
+            const completed = (job.completed_langs || '').split(',').filter(Boolean);
+            const failed = (job.failed_langs || '').split(',').filter(Boolean);
+            const files = job.output_files || [];
+            const active = ['processing','queued'].includes(job.status);
+            const status = ['processing','queued','completed','partial','failed'].includes(job.status) ? job.status : 'unknown';
+            const date = job.created_at ? new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(job.created_at) ? job.created_at : job.created_at+'Z').toLocaleString() : '—';
+            const displayName = (job.filename || '').replace(/^[a-f0-9]+_/, '');
+            const backend = job.compute_backend === 'gpu' ? 'GPU' : job.compute_backend === 'gpu_requested' ? 'GPU requested' : 'CPU';
+            const progress = active ? job.progress || 'Waiting to start…' : optimise ? job.progress || '' : `${completed.length}/${targets.length} languages complete${failed.length ? ` · ${failed.length} failed` : ''}${job.job_type === 'combined' && job.progress ? ` · ${job.progress}` : ''}`;
+            const actions = files.length > 1 ? `<a class="btn btn-sm btn-download-all" href="/api/jobs/${job.id}/download-all" download>Download ZIP</a><button class="btn btn-sm" data-action="toggleFiles" data-job-id="${job.id}" aria-expanded="${expandedJobs.has(job.id)}" aria-controls="files-${job.id}">Files (${files.length})</button>` : files.length === 1 ? `<a class="btn btn-sm btn-download-all" href="${escapeHtml(files[0].url)}" download>Download · ${Number(files[0].size_mb)} MB</a>` : '<small>Not available yet</small>';
+            const links = files.map(file => {
+                const match = file.name.match(/__([a-z]+)\.(\w+)$/i);
+                const language = match && LANGUAGES.find(l => l.code === match[1]);
+                const label = match ? `${language ? language.name : match[1] === 'en' ? 'English' : match[1]} · ${match[2].toUpperCase()}` : file.name.includes('_compressed.') ? `Compressed source · ${file.name.split('.').pop().toUpperCase()}` : file.name;
+                return `<a href="${escapeHtml(file.url)}" download title="${escapeHtml(file.name)}"><span>${escapeHtml(label)}</span><small>${Number(file.size_mb)} MB</small></a>`;
+            }).join('');
+            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span><small>${escapeHtml(job.id)}</small></td><td>${optimise ? 'Compression' : `${job.job_type === 'combined' ? 'Translate + compress' : 'Translation'} · ${targets.length} languages`}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><div class="progress-text">${escapeHtml(progress)}</div>${job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${actions}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${files.length > 1 ? `<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="5"><div class="files-grid">${links}</div></td></tr>` : ''}`;
+        }).join('')}</tbody></table></div>`;
     }
 
     async function refreshJob(jobId) {
@@ -426,81 +392,18 @@ async function stageMedia(file, progress) {
         return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
-    // ── Optimise-only Form ─────────────────────
-    const optDropZone = document.getElementById('optDropZone');
-    const optFileInput = document.getElementById('optFileInput');
-    const optFileNameEl = document.getElementById('optFileName');
-    const optSubmitBtn = document.getElementById('optSubmitBtn');
-    const optSubmitHint = document.getElementById('optSubmitHint');
-    let optUploadedFile = null;
-
-    function handleOptFile(f) {
-        optUploadedFile = f;
-        optFileNameEl.textContent = `📎 ${f.name} (${(f.size / 1024 / 1024).toFixed(2)} MB)`;
-        optSubmitBtn.disabled = false;
-        optSubmitHint.textContent = 'Ready to optimise';
-    }
-
-    optDropZone.addEventListener('click', () => optFileInput.click());
-    optDropZone.addEventListener('dragover', (e) => { e.preventDefault(); optDropZone.classList.add('dragover'); });
-    optDropZone.addEventListener('dragleave', () => optDropZone.classList.remove('dragover'));
-    optDropZone.addEventListener('drop', (e) => {
-        e.preventDefault();
-        optDropZone.classList.remove('dragover');
-        if (e.dataTransfer.files.length) {
-            optFileInput.files = e.dataTransfer.files;
-            handleOptFile(e.dataTransfer.files[0]);
-        }
-    });
-    optFileInput.addEventListener('change', () => {
-        if (optFileInput.files.length) handleOptFile(optFileInput.files[0]);
-    });
-
-    document.getElementById('optimiseForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        if (!optUploadedFile) return;
-        optSubmitBtn.disabled = true;
-        optSubmitBtn.textContent = 'Uploading...';
-        const fd = new FormData();
-        fd.append('profile', document.getElementById('optProfile').value);
-
-        try {
-            fd.append('upload_id', await stageMedia(optUploadedFile, percent => { optSubmitBtn.textContent = `Uploading ${percent}%`; }));
-            const r = await fetch('/api/optimise', { method: 'POST', body: fd });
-            if (!r.ok) {
-                const err = await r.text();
-                alert('Failed to start optimise job: ' + err);
-            } else {
-                optUploadedFile = null;
-                optFileInput.value = '';
-                optFileNameEl.textContent = '';
-                optSubmitHint.textContent = 'Job queued! See below.';
-                loadJobs();
-            }
-        } catch (err) {
-            alert('Network error: ' + err.message);
-        } finally {
-            optSubmitBtn.disabled = false;
-            optSubmitBtn.textContent = 'Optimise';
-        }
-    });
-
     // ── Init ───────────────────────────────────────
     loadLanguages();
     loadJobs();
 
-    // ── Warn before leaving while jobs are running ──
-    window.addEventListener('beforeunload', (e) => {
-        if (hasActiveJobs) {
-            e.preventDefault();
-            e.returnValue = 'Translation jobs are still running. If you leave, they may fail. Are you sure?';
-            return e.returnValue;
-        }
-    });
-
-const actions = {selectAllLangs, deselectAllLangs, prevPage, nextPage, downloadAll, deleteJob, refreshJob};
+const actions = {toggleFiles, selectAllLangs, deselectAllLangs, prevPage, nextPage, downloadAll, deleteJob, refreshJob};
 document.addEventListener('click', event => {
     const button = event.target.closest('[data-action]');
     if (button && actions[button.dataset.action]) actions[button.dataset.action](button.dataset.jobId);
 });
 document.getElementById('voiceMode').addEventListener('change', onVoiceModeChange);
+
+document.getElementById('outputFormat').addEventListener('change', checkReady);
+
+document.getElementById('workflowMode').addEventListener('change', checkReady);
+document.getElementById('optProfile').addEventListener('change', checkReady);

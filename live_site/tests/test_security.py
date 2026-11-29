@@ -61,6 +61,17 @@ class SecurityTests(unittest.TestCase):
         r=c.post('/login',data={'username':'testuser','password':'Test-password-only!'},headers={'Origin':'https://aichatbot.marinepals.com'},follow_redirects=False)
         self.assertEqual(r.status_code,303)
         self.assertIn('Secure',r.headers['set-cookie']);self.assertIn('HttpOnly',r.headers['set-cookie']);self.assertIn('SameSite=strict',r.headers['set-cookie'])
+        # The ordinary form defaults to one combined job and all configured languages.
+        from unittest.mock import Mock, patch
+        m.UPLOAD_DIR=self.root/'uploads';m.UPLOAD_DIR.mkdir()
+        with patch.object(m,'threading',types.SimpleNamespace(Thread=Mock())):
+            created=c.post('/api/jobs',files={'file':('fixture.mp4',b'fixture','video/mp4')},headers={'Origin':'https://aichatbot.marinepals.com'})
+        self.assertEqual(created.status_code,200)
+        with m.get_db() as db:
+            row=dict(db.execute('SELECT * FROM jobs WHERE id=?',(created.json()['job_id'],)).fetchone())
+        self.assertEqual(row['job_type'],'combined')
+        self.assertEqual(row['target_langs'],'hi')
+        self.assertEqual(row['compression_profile'],'smallest')
         r=c.get('/api/jobs/'+jobid);self.assertEqual(r.status_code,200);self.assertNotIn('hidden',r.text)
         r=c.get(f'/outputs/{jobid}/audio.mp3');self.assertEqual(r.status_code,200);self.assertEqual(r.content,b'test');self.assertIn('attachment',r.headers['content-disposition'])
         self.assertEqual(c.get(f'/outputs/{jobid}/%2e%2e%2fmain.py').status_code,404)
@@ -85,5 +96,32 @@ class SecurityTests(unittest.TestCase):
             with self.assertRaises(Exception): await m.SECURITY.save_upload(UploadFile(io.BytesIO(b'12345')),p,limit=3)
             self.assertFalse(p.exists())
         asyncio.run(oversized())
+        # Combined jobs publish the compressed source only after the encoder returns.
+        from unittest.mock import patch
+        combined={'id':jobid,'filename':jobid+'_source.mp4','job_type':'combined','completed_langs':'hi','compression_profile':'smallest'}
+        m.get_job=lambda j:combined
+        def update(j, **values): combined.update(values)
+        m.update_job=update
+        def encode(source, target, profile, progress):
+            self.assertEqual(profile,'smallest')
+            self.assertEqual(combined['status'],'processing')
+            self.assertFalse((out/'source_compressed.mp4').exists())
+            target=target.with_suffix('.mp4');target.write_bytes(b'encoded')
+            return {'ok':True,'output_path':str(target),'savings_pct':60}
+        with patch.object(m,'process_translation_job',return_value='completed'), patch.object(m,'optimise_media',side_effect=encode):
+            m.process_job.__wrapped__(jobid)
+        self.assertEqual(combined['status'],'completed')
+        self.assertEqual((out/'source_compressed.mp4').read_bytes(),b'encoded')
+        self.assertFalse(any(p.name.startswith('.compression-') for p in out.iterdir()))
+        with patch.object(m,'process_translation_job',return_value='completed'), patch.object(m,'optimise_media',return_value={'ok':False,'reason':'test failure'}):
+            m.process_job.__wrapped__(jobid)
+        self.assertEqual(combined['status'],'partial')
+        self.assertTrue((out/'audio.mp3').exists())
+        (out/'source_compressed.mp4').unlink()
+        combined['completed_langs']=''
+        with patch.object(m,'process_translation_job',return_value='failed'), patch.object(m,'optimise_media',side_effect=encode):
+            m.process_job.__wrapped__(jobid)
+        self.assertEqual(combined['status'],'partial')
+
 
 if __name__=='__main__': unittest.main()

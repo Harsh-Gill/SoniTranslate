@@ -258,8 +258,7 @@ def process_optimise_job(job_id: str):
                finished_at=datetime.now().isoformat())
 
 
-@_trace_job
-def process_job(job_id: str):
+def process_translation_job(job_id: str):
     """Run the translation pipeline in a background thread."""
     job = get_job(job_id)
     if not job:
@@ -325,11 +324,11 @@ def process_job(job_id: str):
     except Exception as e:
         update_job(
             job_id,
-            status="failed",
+            status="processing" if job.get("job_type") == "combined" else "failed",
             error=f"Preprocessing failed: {e}",
             finished_at=datetime.now().isoformat(),
         )
-        return
+        return "failed"
 
     info = preprocessed.get("gpu_metrics") or {}
     lease = info.get("lease") or {}
@@ -415,11 +414,12 @@ def process_job(job_id: str):
         status = "completed" if not failed else ("partial" if completed else "failed")
         update_job(
             job_id,
-            status=status,
+            status="processing" if job.get("job_type") == "combined" else status,
             progress="",
             current_lang="",
-            finished_at=datetime.now().isoformat(),
+            finished_at=None if job.get("job_type") == "combined" else datetime.now().isoformat(),
         )
+        return status
     finally:
         # Never remove shared source files while a language still reads them.
         outstanding=list(locals().get("pending",{}))
@@ -428,6 +428,47 @@ def process_job(job_id: str):
         if outstanding:
             wait(outstanding)
         shutil.rmtree(preprocessed["work_dir"], ignore_errors=True)
+
+
+@_trace_job
+def process_job(job_id: str):
+    job = get_job(job_id)
+    if not job:
+        return
+    if job.get("job_type") != "combined":
+        return process_translation_job(job_id)
+    translation_status = "failed"
+    try:
+        translation_status = process_translation_job(job_id) or "failed"
+    except Exception as error:
+        print(f"[JOB {job_id}] Translation phase failed: {error}")
+    update_job(job_id, status="processing", finished_at=None, current_lang="", progress="Compressing source media…")
+    output_dir = OUTPUT_DIR / job_id
+    output_dir.mkdir(exist_ok=True)
+    compression_ok = False
+    summary = "Compression failed; translated files are retained."
+    try:
+        # Never expose an in-progress encoder output through the download routes.
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix=".compression-", dir=output_dir) as temp:
+            result = optimise_media(UPLOAD_DIR / job["filename"], Path(temp) / "compressed.media",
+                profile=job.get("compression_profile") or "smallest",
+                progress=lambda message: update_job(job_id, progress=message))
+            if result.get("ok"):
+                encoded = Path(result["output_path"])
+                stem = Path(job["filename"]).stem.removeprefix(job_id + "_")
+                shutil.move(str(encoded), output_dir / (stem + "_compressed" + encoded.suffix))
+                compression_ok = True
+                summary = "Source compressed · " + ("original retained (already smaller)" if result.get("kept_original") else f"{result['savings_pct']}% smaller")
+            else:
+                print(f"[JOB {job_id}] Compression failed: {result.get('reason', 'unknown')}")
+    except Exception as error:
+        print(f"[JOB {job_id}] Compression failed: {error}")
+    any_translation = bool(get_job(job_id).get("completed_langs"))
+    status = "completed" if translation_status == "completed" and compression_ok else "partial" if any_translation or compression_ok else "failed"
+    update_job(job_id, status=status, progress=summary, current_lang="",
+        error=None if status == "completed" else "One or more translation/compression steps failed. Available files are retained.",
+        finished_at=datetime.now().isoformat())
 
 
 # ─── FastAPI App ────────────────────────────────────────────────────────────
@@ -539,7 +580,7 @@ async def create_job(
     file: UploadFile | None = File(None),
     upload_id: str = Form(""),
     srt_file: UploadFile | None = File(None),
-    target_langs: str = Form(...),
+    target_langs: str = Form("all"),
     source_lang: str = Form(""),
     voice_mode: str = Form("male"),
     max_speakers: int = Form(1),
@@ -549,9 +590,13 @@ async def create_job(
     original_volume: float = Form(0.15),
     output_format: str = Form("mp3"),
     translation_engine: str = Form("gemini"),
+    workflow: str = Form("both"),
+    compression_profile: str = Form("smallest"),
 ):
     """Upload a file and start a translation job."""
     SECURITY.check_capacity(get_db)
+    if workflow not in ("both", "translate") or compression_profile not in ("smallest", "fast"):
+        raise HTTPException(400, "Invalid workflow or compression profile")
     if hf_token:
         raise HTTPException(400, "Configure provider tokens on the server; browser token submission is disabled")
     # Validate extension
@@ -630,6 +675,8 @@ async def create_job(
             ),
         )
 
+    update_job(job_id, job_type="combined" if workflow == "both" else "translate", compression_profile=compression_profile)
+
     # Start worker thread
     thread = threading.Thread(target=process_job, args=(job_id,), daemon=True)
     thread.start()
@@ -642,7 +689,7 @@ async def create_optimise_job(
     _auth=Depends(require_auth),
     file: UploadFile | None = File(None),
     upload_id: str = Form(""),
-    profile: str = Form("fast"),
+    profile: str = Form("smallest"),
 ):
     """Upload a media file and queue an optimise-only job (no translation)."""
     if profile not in ("fast", "smallest"):
