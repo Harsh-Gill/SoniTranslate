@@ -768,6 +768,9 @@ async def download_all(job_id: str, _auth=Depends(require_auth)):
     if not job:
         raise HTTPException(404, "Job not found")
 
+    if job.get("job_type") == "optimise" and job.get("status") != "completed":
+        raise HTTPException(409, "Compression is not complete yet")
+
     job_output_dir = OUTPUT_DIR / job_id
     if not job_output_dir.exists():
         raise HTTPException(404, "No output files found")
@@ -831,8 +834,11 @@ async def delete_job(job_id: str, _auth=Depends(require_auth)):
 
 @app.get("/outputs/{job_id}/{filename:path}")
 async def protected_output(job_id: str, filename: str, _auth=Depends(require_auth)):
-    if not re.fullmatch(r"[a-f0-9]{12}", job_id) or not get_job(job_id):
+    job = get_job(job_id) if re.fullmatch(r"[a-f0-9]{12}", job_id) else None
+    if not job:
         raise HTTPException(404, "File not found")
+    if job.get("job_type") == "optimise" and job.get("status") != "completed":
+        raise HTTPException(409, "Compression is not complete yet")
     root = (OUTPUT_DIR / job_id).resolve()
     path = (root / filename).resolve()
     if path.parent != root or not path.is_file() or path.name.startswith(".") or path.is_symlink():

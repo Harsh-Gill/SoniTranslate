@@ -65,6 +65,14 @@ class SecurityTests(unittest.TestCase):
         r=c.get(f'/outputs/{jobid}/audio.mp3');self.assertEqual(r.status_code,200);self.assertEqual(r.content,b'test');self.assertIn('attachment',r.headers['content-disposition'])
         self.assertEqual(c.get(f'/outputs/{jobid}/%2e%2e%2fmain.py').status_code,404)
         self.assertEqual(c.get('/openapi.json').status_code,404)
+        in_progress={'id':jobid,'filename':'file.mp4','job_type':'optimise','status':'processing'}
+        m.get_job=lambda j:in_progress if j==jobid else None
+        self.assertEqual(c.get('/api/jobs/'+jobid).json()['output_files'],[])
+        self.assertEqual(c.get(f'/outputs/{jobid}/audio.mp3').status_code,409)
+        self.assertEqual(c.get('/api/jobs/'+jobid+'/download-all').status_code,409)
+        in_progress['status']='completed'
+        self.assertEqual(c.get(f'/outputs/{jobid}/audio.mp3').status_code,200)
+        self.assertEqual(c.get('/api/jobs/'+jobid+'/download-all').status_code,200)
         self.assertEqual(c.delete('/api/jobs/'+jobid).status_code,403)
         self.assertEqual(c.get('/',headers={'host':'evil.example'}).status_code,400)
         self.assertEqual(c.get('/').headers['cache-control'],'no-store')

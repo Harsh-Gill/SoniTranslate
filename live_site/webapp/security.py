@@ -19,6 +19,8 @@ PUBLIC_FIELDS = frozenset('id filename source_lang target_langs voice_mode max_s
 
 def public_job(job):
     result = {k: v for k, v in job.items() if k in PUBLIC_FIELDS}
+    if job.get('job_type') == 'optimise' and job.get('status') != 'completed':
+        result['output_files'] = []
     if result.get('progress'):
         result['progress'] = re.sub(r'(?:AIza[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]+|hf_[A-Za-z0-9]+)', '[redacted]', str(result['progress']))
     result['error'] = 'Processing failed. Contact the administrator with the job ID.' if job.get('error') else None
