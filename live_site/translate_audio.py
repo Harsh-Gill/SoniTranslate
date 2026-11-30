@@ -1806,7 +1806,7 @@ def translate_from_preprocessed(
                 lambda cues, attempt: generate_tts(cues, target_lang,
                     os.path.join(lang_work_dir, f"corrected_tts_{attempt}"), voice=voice,
                     voice_map=tts_voice_map, natural_rate=True),
-                progress=report_progress,
+                progress=report_progress, video_seconds=input_duration_ms/1000,
             )
         else:
             from subtitle_layout import allocate_speech_windows

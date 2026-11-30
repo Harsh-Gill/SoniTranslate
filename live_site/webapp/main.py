@@ -439,7 +439,8 @@ def process_translation_job(job_id: str, retry_only: bool = False):
             schedule_next()
         while pending:
             update_job(job_id,current_lang=",".join(pending.values()),
-                progress=f"Processing {len(pending)} languages; {len(outcomes)}/{len(target_langs)} finished...")
+                stage="translation_and_speech",
+                progress=f"Translation & speech · {sum(value is True for value in outcomes.values())}/{len(target_langs)} complete")
             done,_=wait(pending,return_when=FIRST_COMPLETED)
             for future in done:
                 lang=pending.pop(future)

@@ -55,6 +55,20 @@ class AudioTests(unittest.TestCase):
         self.assertGreater(np.max(np.abs(data[int(.25 * rate):int(.5 * rate)])), .1)
         self.assertLess(np.max(np.abs(data[int(.8 * rate):int(1.1 * rate)])), 1e-5)
 
+    def test_measured_resegmentation_assembles_with_cap_and_exact_video_length(self):
+        from speech_fitting import regenerate_overlong
+        from subtitle_layout import validate,compact
+        original=self.tone('long.wav',11);good=self.tone('good.wav',.8)
+        children=[self.tone('child-a.wav',5.5),self.tone('child-b.wav',5.5)]
+        text='Every crew member must understand all safety procedures.'
+        cues=[dict(start=0,end=6.95,text=text,caption_group=0,caption_window_start=0,caption_window_end=10,caption_bounded=True),dict(start=10.05,end=12,text='Safe neighbour',caption_group=1,caption_window_start=10.05,caption_window_end=12,caption_bounded=True)]
+        def forbidden(*args):self.fail('No meaning should need to be rephrased')
+        plan,files=regenerate_overlong(cues,[str(original),str(good)],lambda path:sf.info(path).duration,forbidden,lambda cues,attempt:[str(p) for p in children],video_seconds=12)
+        output=self.root/'regenerated.wav'
+        self.functions['assemble_audio'](plan,files,str(output),fit_max_speed=1.5,input_duration_ms=12000)
+        self.assertEqual(round(sf.info(output).duration*1000),12000)
+        self.assertEqual(compact(''.join(c['text'] for c in plan)),compact(text+'Safe neighbour'));validate(plan)
+
     def test_caption_over_seven_seconds_is_rejected(self):
         clip=self.tone('caption.wav',7.2)
         with self.assertRaisesRegex(RuntimeError,'seven seconds'):
