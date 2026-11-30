@@ -298,9 +298,13 @@ async function stageMedia(file, progress) {
             }
             const oldTable = document.querySelector('.jobs-table-wrap');
             const tableScroll = oldTable ? {left:oldTable.scrollLeft,top:oldTable.scrollTop} : {left:0,top:0};
+            const openLanguageLists = new Set(oldTable ? Array.from(oldTable.querySelectorAll('details[open][data-language-list]'), item => item.dataset.languageList) : []);
             renderJobs(data.jobs);
             const newTable = document.querySelector('.jobs-table-wrap');
-            if (newTable) {newTable.scrollLeft=tableScroll.left;newTable.scrollTop=tableScroll.top;}
+            if (newTable) {
+                newTable.querySelectorAll('details[data-language-list]').forEach(item => {item.open=openLanguageLists.has(item.dataset.languageList);});
+                newTable.scrollLeft=tableScroll.left;newTable.scrollTop=tableScroll.top;
+            }
             renderPagination();
 
             // Track active jobs for beforeunload warning + visible banner
@@ -390,7 +394,7 @@ async function stageMedia(file, progress) {
         const retryPending=failed.filter(code => !runningCodes.includes(code));
         const waiting=targets.filter(code => !completed.includes(code) && !failed.includes(code) && !runningCodes.includes(code));
         const names=codes => codes.map(code => escapeHtml(languageLabel(code))).join(', ');
-        const list=(label,codes) => !codes.length ? '' : ['Done','Waiting','Recovery pending'].includes(label) ? `<details class="language-progress-line"><summary>${label} (${codes.length})</summary>${names(codes)}</details>` : `<div class="language-progress-line"><strong>${label} (${codes.length}):</strong> ${names(codes)}</div>`;
+        const list=(label,codes) => !codes.length ? '' : ['Done','Waiting','Recovery pending'].includes(label) ? `<details class="language-progress-line" data-language-list="${escapeHtml(job.id+'-'+label)}"><summary>${label} (${codes.length})</summary>${names(codes)}</details>` : `<div class="language-progress-line"><strong>${label} (${codes.length}):</strong> ${names(codes)}</div>`;
         let html='';
         if (job.job_type !== 'optimise') {
             html+=`<div class="work-step"><strong>Translation · ${completed.length}/${targets.length} done</strong><progress max="${targets.length || 1}" value="${completed.length}" aria-label="Languages completed"></progress>`;
