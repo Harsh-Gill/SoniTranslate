@@ -78,7 +78,7 @@ async function stageMedia(file, progress) {
     const dropZone = document.getElementById('dropZone');
     const fileInput = document.getElementById('fileInput');
     const fileName = document.getElementById('fileName');
-    let uploadedFile = null;
+    let uploadedFiles = [];
 
     dropZone.addEventListener('click', () => fileInput.click());
     dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
@@ -88,17 +88,21 @@ async function stageMedia(file, progress) {
         dropZone.classList.remove('dragover');
         if (e.dataTransfer.files.length) {
             fileInput.files = e.dataTransfer.files;
-            handleFile(e.dataTransfer.files[0]);
+            handleFiles(e.dataTransfer.files);
         }
     });
     fileInput.addEventListener('change', () => {
-        if (fileInput.files.length) handleFile(fileInput.files[0]);
+        if (fileInput.files.length) handleFiles(fileInput.files);
     });
 
-    function handleFile(file) {
-        uploadedFile = file;
-        const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
-        fileName.textContent = `${file.name} (${sizeMB} MB)`;
+    function showSelectedFiles() {
+        fileName.textContent = uploadedFiles.map(file => `${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB)`).join('\n');
+    }
+    function handleFiles(files) {
+        if (submitting) return;
+        if (files.length > 20) { alert('Please select up to 20 videos per batch.'); return; }
+        uploadedFiles = Array.from(files);
+        showSelectedFiles();
         checkReady();
     }
 
@@ -130,6 +134,7 @@ async function stageMedia(file, progress) {
         srtFileName.textContent = `✅ ${file.name}`;
         srtDropZone.style.borderColor = 'var(--green)';
         srtDropZone.style.background = 'rgba(22,163,74,0.04)';
+        checkReady();
     }
 
     function clearSrt() {
@@ -138,21 +143,29 @@ async function stageMedia(file, progress) {
         srtFileName.textContent = '';
         srtDropZone.style.borderColor = '';
         srtDropZone.style.background = '';
+        checkReady();
     }
 
     let submitting = false;
+    function workflowMode() {
+        const translate = document.getElementById('doTranslate').checked;
+        const compress = document.getElementById('doCompress').checked;
+        return translate && compress ? 'both' : translate ? 'translate' : compress ? 'optimise' : '';
+    }
     function checkReady() {
-        const mode = document.getElementById('workflowMode').value;
+        const mode = workflowMode();
         const profile = document.getElementById('optProfile').value === 'smallest' ? 'smallest file' : 'fast compression';
         document.getElementById('translationDefaults').textContent = mode === 'optimise' ? `Compress media · ${profile}` : `${selectedLangs.size} languages · ${document.getElementById('outputFormat').value.toUpperCase()} audio + subtitles${mode === 'both' ? ` + compressed source (${profile})` : ''}`;
         const btn = document.getElementById('submitBtn');
         const hint = document.getElementById('submitHint');
-        const ready = uploadedFile && (mode === 'optimise' || selectedLangs.size > 0);
+        const ready = uploadedFiles.length > 0 && mode && (mode === 'optimise' || selectedLangs.size > 0) && !(uploadedFiles.length > 1 && uploadedSrt);
         btn.disabled = submitting || !ready;
         btn.textContent = mode === 'both' ? 'Translate & compress' : mode === 'optimise' ? 'Compress media' : 'Translate';
-        if (!uploadedFile) hint.textContent = 'Upload a file to continue';
+        if (!mode) hint.textContent = 'Select Translate, Compress, or both';
+        else if (!uploadedFiles.length) hint.textContent = 'Select one or more videos to continue';
+        else if (uploadedFiles.length > 1 && uploadedSrt) hint.textContent = 'Custom SRT requires a single video. Remove it for a batch.';
         else if (mode !== 'optimise' && selectedLangs.size === 0) hint.textContent = 'Select at least one language';
-        else hint.textContent = `${selectedLangs.size} language(s) selected`;
+        else hint.textContent = `${uploadedFiles.length} video(s) selected · each gets a separate job`;
     }
 
     // ── Voice Mode Toggle ───────────────────────
@@ -171,7 +184,7 @@ async function stageMedia(file, progress) {
         btn.textContent = 'Uploading...';
 
         submitting = true;
-        const mode = document.getElementById('workflowMode').value;
+        const mode = workflowMode();
         const profile = document.getElementById('optProfile').value;
         const formData = new FormData();
 
@@ -187,32 +200,42 @@ async function stageMedia(file, progress) {
         formData.append('remove_vocals', document.getElementById('removeVocals').checked);
         formData.append('translation_engine', document.getElementById('translationEngine').value);
 
+        const pending = [...uploadedFiles];
+        const settings = Array.from(formData.entries());
+        const notice = document.getElementById('batchStatus');
+        formData.append('workflow', mode === 'both' ? 'both' : 'translate');
+        let accepted = 0;
+        fileInput.disabled = true;
         try {
-            formData.append('upload_id', await stageMedia(uploadedFile, percent => { btn.textContent = `Uploading ${percent}%`; }));
-            formData.append('workflow', mode === 'both' ? 'both' : 'translate');
-            formData.append('compression_profile', profile);
-            formData.append('profile', profile);
-            const res = await fetch(mode === 'optimise' ? '/api/optimise' : '/api/jobs', { method: 'POST', body: formData });
-            if (!res.ok) {
-                const err = await res.json();
-                alert('Error: ' + (err.detail || 'Unknown error'));
-                return;
+            for (const [index, file] of pending.entries()) {
+                notice.textContent = `Uploading ${index + 1} of ${pending.length}: ${file.name}. Keep this page open until all uploads finish.`;
+                const uploadId = await stageMedia(file, percent => { btn.textContent = `Uploading ${index + 1}/${pending.length} · ${percent}%`; });
+                const data = new FormData();
+                settings.forEach(([key,value]) => data.append(key,value));
+                data.append('upload_id',uploadId);
+                data.append('workflow', mode === 'both' ? 'both' : 'translate');
+                data.append('compression_profile',profile);
+                data.append('profile',profile);
+                const res = await fetch(mode === 'optimise' ? '/api/optimise' : '/api/jobs', {method:'POST',body:data});
+                if (!res.ok) {
+                    const error = await res.json();
+                    await fetch(`/api/uploads/${uploadId}`,{method:'DELETE'}).catch(() => {});
+                    throw new Error(error.detail || 'Could not queue video');
+                }
+                accepted++;
+                uploadedFiles = pending.slice(accepted);
+                showSelectedFiles();
+                currentOffset = 0;
+                await loadJobs();
             }
-            const data = await res.json();
-            // Reset form
-            uploadedFile = null;
-            fileName.textContent = '';
             fileInput.value = '';
             clearSrt();
-            btn.textContent = 'Start Translation';
-            checkReady();
-            // Refresh jobs
-            loadJobs();
-        } catch (err) {
-            alert('Network error: ' + err.message);
+            notice.textContent = `${accepted} video(s) queued. Up to two jobs process at a time; the rest wait safely in the queue. You can leave once uploads are complete.`;
+        } catch (error) {
+            notice.textContent = `${accepted} of ${pending.length} queued. ${error.message}. Remaining videos stay selected for retry. Check the jobs table before retrying after a network error.`;
         } finally {
             submitting = false;
-            btn.textContent = 'Start Translation';
+            fileInput.disabled = false;
             checkReady();
         }
     });
@@ -414,7 +437,7 @@ async function stageMedia(file, progress) {
     loadLanguages();
     loadJobs();
 
-const actions = {toggleFiles, selectAllLangs, deselectAllLangs, prevPage, nextPage, downloadAll, deleteJob, refreshJob};
+const actions = {clearSrt, toggleFiles, selectAllLangs, deselectAllLangs, prevPage, nextPage, downloadAll, deleteJob, refreshJob};
 document.addEventListener('click', event => {
     const button = event.target.closest('[data-action]');
     if (button && actions[button.dataset.action]) actions[button.dataset.action](button.dataset.jobId);
@@ -423,7 +446,8 @@ document.getElementById('voiceMode').addEventListener('change', onVoiceModeChang
 
 document.getElementById('outputFormat').addEventListener('change', checkReady);
 
-document.getElementById('workflowMode').addEventListener('change', checkReady);
+document.getElementById('doTranslate').addEventListener('change', checkReady);
+document.getElementById('doCompress').addEventListener('change', checkReady);
 document.getElementById('optProfile').addEventListener('change', checkReady);
 
 function setTableExpanded(expanded) {
@@ -437,3 +461,5 @@ function setTableExpanded(expanded) {
 }
 document.getElementById('expandJobs').addEventListener('click', () => setTableExpanded(!document.getElementById('jobsCard').classList.contains('table-expanded')));
 document.addEventListener('keydown', event => { if (event.key === 'Escape') setTableExpanded(false); });
+
+window.addEventListener('beforeunload', event => { if (submitting) { event.preventDefault(); event.returnValue = ''; } });

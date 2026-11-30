@@ -397,6 +397,12 @@
         .running-banner { background:#edf3fb; color:var(--blue); padding:10px 24px; text-align:center; font-size:13px; }
         [hidden] { display:none !important; }
         .lang-pill { font:inherit; color:var(--text); }
+        .operation-choices { border:0; margin:0 0 18px; padding:0; display:flex; gap:12px; flex-wrap:wrap; }
+        .operation-choices legend { font-size:13px; color:var(--text2); margin-bottom:8px; }
+        .operation-choices label { flex:1; min-width:210px; padding:12px 16px; background:var(--surface2); border:1px solid var(--border); border-radius:8px; cursor:pointer; color:var(--text); }
+        .operation-choices label span { display:block; padding-left:23px; font-size:12px; color:var(--text2); }
+        .operation-choices input { accent-color:var(--accent); }
+        #fileName { white-space:pre-line; text-align:left; max-height:180px; overflow:auto; }
     </style>
 </head>
 <body>
@@ -415,13 +421,14 @@
         <h2>Translate & compress</h2>
 
         <form id="jobForm" enctype="multipart/form-data">
+            <fieldset class="operation-choices"><legend>What would you like to do?</legend><label><input type="checkbox" id="doTranslate" checked> <strong>Translate</strong><span>All 22 languages · audio + subtitles</span></label><label><input type="checkbox" id="doCompress" checked> <strong>Compress</strong><span>Reduce file size · smallest file</span></label></fieldset>
             <!-- File upload -->
             <div class="form-group full" style="margin-bottom: 16px;">
                 <div class="drop-zone" id="dropZone">
-                    <input type="file" id="fileInput" name="file"
+                    <input type="file" id="fileInput" name="file" multiple
                            accept=".mp4,.mkv,.avi,.mov,.webm,.flv,.mp3,.wav,.ogg,.flac,.m4a,.aac,.wma" />
                     <div class="icon">📁</div>
-                    <div>Drop audio/video file here or <strong>click to browse</strong></div>
+                    <div>Select one or more videos, or <strong>browse files</strong></div>
                     <div class="hint">MP3, WAV, MP4, AVI, MKV, MOV, OGG, FLAC, M4A...</div>
                     <div class="filename" id="fileName"></div>
                 </div>
@@ -429,7 +436,7 @@
 
             <p class="defaults-note" id="translationDefaults">Translate into all 22 languages · MP3 audio + subtitles</p>
 <details class="advanced"><summary>Advanced settings</summary><div class="advanced-body">
-            <div class="form-grid"><div class="form-group"><label for="workflowMode">What to create</label><select id="workflowMode"><option value="both" selected>Translation + compression (default)</option><option value="translate">Translation only</option><option value="optimise">Compression only</option></select></div><div class="form-group"><label for="optProfile">Compression profile</label><select id="optProfile"><option value="smallest" selected>Smallest file (default)</option><option value="fast">Fast</option></select></div></div>
+            <div class="form-grid"><div class="form-group"><label for="optProfile">Compression profile</label><select id="optProfile"><option value="smallest" selected>Smallest file (default)</option><option value="fast">Fast</option></select></div></div>
             <!-- Optional SRT upload -->
             <div class="form-group full" style="margin-bottom: 16px;">
                 <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
@@ -443,6 +450,7 @@
                         <span style="font-size: 13px; color: var(--text2);">Drop <strong>.srt</strong> here to <strong>skip Whisper</strong> and use your own transcript</span>
                     </div>
                     <div class="filename" id="srtFileName"></div>
+                    <button type="button" class="btn btn-sm" data-action="clearSrt">Remove custom transcript</button>
                 </div>
                 <div style="font-size: 12px; color: var(--text2); margin-top: 4px;">
                     ⚡ Skips transcription — saves time and uses your corrected English text. Diarization still runs for speaker detection.
@@ -553,6 +561,7 @@
                 </span>
             </div>
         </form>
+        <p id="batchStatus" role="status" aria-live="polite" class="defaults-note"></p>
     </div>
 
     <!-- ── Jobs List ────────────────────────────── -->

@@ -84,8 +84,8 @@ class SessionSecurity:
     def check_capacity(self, get_db):
         with get_db() as db:
             count = db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('queued','processing')").fetchone()[0]
-        if count >= 2:
-            raise HTTPException(429, 'Two jobs are already queued or running. Try again when one completes.')
+        if count >= 20:
+            raise HTTPException(429, 'The queue contains 20 videos. Wait for a job to finish, then retry the remaining files.')
 
     async def save_upload(self, upload, path, limit=None):
         total = 0

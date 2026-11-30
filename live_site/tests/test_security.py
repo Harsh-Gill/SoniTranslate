@@ -64,7 +64,7 @@ class SecurityTests(unittest.TestCase):
         # The ordinary form defaults to one combined job and all configured languages.
         from unittest.mock import Mock, patch
         m.UPLOAD_DIR=self.root/'uploads';m.UPLOAD_DIR.mkdir()
-        with patch.object(m,'threading',types.SimpleNamespace(Thread=Mock())):
+        with patch.object(m,'JOB_POOL',Mock()):
             created=c.post('/api/jobs',files={'file':('fixture.mp4',b'fixture','video/mp4')},headers={'Origin':'https://aichatbot.marinepals.com'})
         self.assertEqual(created.status_code,200)
         with m.get_db() as db:
@@ -72,6 +72,19 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(row['job_type'],'combined')
         self.assertEqual(row['target_langs'],'hi')
         self.assertEqual(row['compression_profile'],'smallest')
+        # Multiple uploads create separate queued jobs without starting extra workers.
+        with patch.object(m,'JOB_POOL',Mock()) as queue:
+            for index in range(2):
+                reply=c.post('/api/jobs',files={'file':(f'course-{index}.mp4',b'fixture','video/mp4')},headers={'Origin':'https://aichatbot.marinepals.com'})
+                self.assertEqual(reply.status_code,200)
+            self.assertEqual(queue.submit.call_count,2)
+        with m.get_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE status='queued'").fetchone()[0],3)
+            for index in range(17):
+                db.execute("INSERT INTO jobs (id,filename,target_langs,status,created_at) VALUES (?,?,?,?,?)",(f'queue{index}','fixture.mp4','hi','queued','2026-11-30T00:00:00'))
+        blocked=c.post('/api/jobs',files={'file':('overflow.mp4',b'fixture','video/mp4')},headers={'Origin':'https://aichatbot.marinepals.com'})
+        self.assertEqual(blocked.status_code,429)
+
         r=c.get('/api/jobs/'+jobid);self.assertEqual(r.status_code,200);self.assertNotIn('hidden',r.text)
         r=c.get(f'/outputs/{jobid}/audio.mp3');self.assertEqual(r.status_code,200);self.assertEqual(r.content,b'test');self.assertIn('attachment',r.headers['content-disposition'])
         self.assertEqual(c.get(f'/outputs/{jobid}/%2e%2e%2fmain.py').status_code,404)

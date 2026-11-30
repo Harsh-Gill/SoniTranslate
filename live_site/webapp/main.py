@@ -26,6 +26,7 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
+JOB_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="media-job")
 LANGUAGE_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="translation-language")
 from datetime import datetime
 from pathlib import Path
@@ -678,8 +679,7 @@ async def create_job(
     update_job(job_id, job_type="combined" if workflow == "both" else "translate", compression_profile=compression_profile)
 
     # Start worker thread
-    thread = threading.Thread(target=process_job, args=(job_id,), daemon=True)
-    thread.start()
+    JOB_POOL.submit(process_job, job_id)
 
     return {"job_id": job_id, "status": "queued", "target_langs": langs}
 
@@ -728,8 +728,7 @@ async def create_optimise_job(
         )
 
     update_job(job_id, compression_profile=profile)
-    thread = threading.Thread(target=process_job, args=(job_id,), daemon=True)
-    thread.start()
+    JOB_POOL.submit(process_job, job_id)
 
     return {"job_id": job_id, "status": "queued", "type": "optimise"}
 
