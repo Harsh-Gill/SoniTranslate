@@ -524,6 +524,7 @@ def _process_job(job_id: str,retry_only: bool=False):
                 stem = Path(job["filename"]).stem.removeprefix(job_id + "_")
                 shutil.move(str(encoded), output_dir / (stem + "_compressed" + encoded.suffix))
                 compression_ok = True
+                update_job(job_id,compute_backend=result.get("compute_backend","gpu"))
                 summary = "Source compressed · " + ("original retained (already smaller)" if result.get("kept_original") else f"{result['savings_pct']}% smaller")
                 if result.get("duration_diff_sec") is not None:summary+=f" · Δdur {result['duration_diff_sec']:+.3f}s"
             else:

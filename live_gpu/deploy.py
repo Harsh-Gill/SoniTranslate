@@ -85,7 +85,7 @@ def deploy(args):
         "Condition": {"StringEquals": {"aws:RequestTag/Service": "sonitranslate-gpu-v1"}}})
     iam.put_role_policy(RoleName=role_name, PolicyName="GpuBrokerScopedResources", PolicyDocument=json.dumps(policy))
     worker = archive({"worker.py": root / "live_gpu/worker.py", "translate_audio.py": root / "live_site/translate_audio.py",
-                      "job_metrics.py": root / "live_site/job_metrics.py", "warm_worker.py": root / "live_gpu/warm_worker.py"})
+                      "job_metrics.py": root / "live_site/job_metrics.py", "encoder_progress.py": root / "live_site/encoder_progress.py", "warm_worker.py": root / "live_gpu/warm_worker.py"})
     worker_key = "workers/" + hashlib.sha256(worker).hexdigest() + ".zip"
     s3.put_object(Bucket=bucket, Key=worker_key, Body=worker, ServerSideEncryption="AES256")
     code = archive({"broker.py": root / "live_gpu/broker.py"})

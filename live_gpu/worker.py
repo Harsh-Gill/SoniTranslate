@@ -69,14 +69,26 @@ def main(config_path):
         if cfg["task"] == "compress":
             output = root / "video.mp4"
             duration = str(cfg["duration_ms"] / 1000)
-            measured("nvenc_encode", lambda: subprocess.run([
-                "ffmpeg", "-v", "error", "-y", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
-                "-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "26", "-b:v", "0",
-                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-ac", "1",
-                "-t", duration, "-movflags", "+faststart", str(output)], check=True))
+            from encoder_progress import run_encoder
+            preset,cq=("p7","28") if cfg.get("compression_profile","smallest")=="smallest" else ("p5","26")
+            last_publish=[0.0]
+            def encode_progress(message):
+                percent=int(re.search(r"(\d+)% encoded",message)[1])
+                if time.monotonic()-last_publish[0]>=3 or percent==99:
+                    report["compression_percent"]=percent
+                    publish("nvenc_encode");last_publish[0]=time.monotonic()
+            def encode():
+                ok,error=run_encoder([
+                    "ffmpeg", "-v", "error", "-y", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+                    "-c:v", "h264_nvenc", "-preset", preset, "-rc", "vbr", "-cq", cq, "-b:v", "0",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-ac", "1",
+                    "-t", duration, "-movflags", "+faststart", str(output)],
+                    timeout=20*60,progress=encode_progress,duration=float(duration))
+                if not ok:raise RuntimeError("NVENC GPU encoding failed: "+error[-400:])
+            measured("nvenc_encode",encode)
             put(cfg["video_url"], output.read_bytes())
             report["artifacts"] = ["video.mp4"]
-            report["encoder"] = "h264_nvenc p5 VBR CQ26"
+            report["encoder"] = f"h264_nvenc {preset} VBR CQ{cq}"
         else:
             installer = lambda: subprocess.run([
                 sys.executable, "-m", "pip", "install", "--disable-pip-version-check",

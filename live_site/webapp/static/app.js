@@ -417,7 +417,7 @@ async function stageMedia(file, progress) {
             const status = ['processing','queued','completed','partial','failed'].includes(job.status) ? job.status : 'unknown';
             const date = job.created_at ? new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(job.created_at) ? job.created_at : job.created_at+'Z').toLocaleString() : '—';
             const displayName = (job.filename || '').replace(/^[a-f0-9]+_/, '');
-            const backend = job.status === 'queued' ? 'Waiting for compute' : job.compute_backend === 'gpu' ? 'GPU' : job.compute_backend === 'gpu_requested' ? 'GPU requested' : 'CPU';
+            const backend = job.status === 'queued' ? 'Waiting for compute' : job.compute_backend === 'gpu' ? 'GPU' : job.compute_backend === 'gpu_requested' ? 'GPU requested' : 'No GPU stage recorded';
             const compression = compressionValues(job);
             const stageNames={queued:'Waiting in queue',preprocessing:'Transcription & vocal separation',translation_and_speech:'Translation & speech generation',retrying_failed:'Retrying failed languages',compressing:'Compressing source file',completed:'All requested steps complete',partial:'Some requested steps need retry',failed:'Processing stopped'};
             const stage=stageNames[job.stage] || (active ? 'Processing' : stageNames[job.status] || '');

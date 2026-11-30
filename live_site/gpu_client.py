@@ -89,6 +89,7 @@ class GpuClient:
             emit("gpu_launch_accepted", elapsed_seconds=self.clock() - start, instance_id=launched.get("instance_id"), warm_reused=launched.get("warm_reused", False))
             self.progress("Starting temporary GPU worker...")
             last = None
+            last_percent = None
             while self.clock() < deadline:
                 result = self.call("poll", token)
                 stage = result.get("stage", "booting")
@@ -100,6 +101,10 @@ class GpuClient:
                     self.progress(labels.get(stage, "Processing on GPU..."))
                     emit("gpu_stage", stage=stage, elapsed_seconds=self.clock() - start)
                     last = stage
+                percent=result.get("compression_percent")
+                if options["task"]=="compress" and isinstance(percent,(int,float)) and percent!=last_percent:
+                    self.progress(f"Compressing source media on GPU · {max(0,min(99,int(percent)))}% encoded")
+                    last_percent=percent
                 if result.get("status") == "failed":
                     raise GpuUnavailable("GPU worker failed (" + result.get("error_type", "unknown error") + ")")
                 if result.get("status") == "complete":
@@ -129,7 +134,7 @@ class GpuClient:
                             temporary.replace(target)
                         finally:
                             temporary.unlink(missing_ok=True)
-                    emit("gpu_worker_complete", gpu=result["gpu"], metrics=result.get("metrics", {}),
+                    emit("gpu_worker_complete", gpu=result["gpu"], task=options["task"], encoder=result.get("encoder"), metrics=result.get("metrics", {}),
                          preinstalled=result.get("preinstalled", False), model_cache=result.get("model_cache", {}),
                          elapsed_seconds=self.clock() - start)
                     break
@@ -152,20 +157,23 @@ class GpuClient:
 
 def preprocess(audio, folder, model, source_lang, transcribe, separate, duration_ms, progress=None):
     config = configuration()
-    if config is None or not (transcribe or separate):
+    if not (transcribe or separate):
         return None
+    if config is None:
+        raise GpuUnavailable("GPU preprocessing is required; CPU fallback is disabled")
     return GpuClient(config, progress).run(audio, folder, {"task": "preprocess", "model": model,
         "source_lang": source_lang, "transcribe": transcribe, "separate": separate, "duration_ms": duration_ms})
 
 
-def compress(source, folder, duration_ms, progress=None):
+def compress(source, folder, duration_ms, progress=None, profile="smallest"):
     config = configuration()
-    # Full-source cold benchmarks favored CPU Fast for size and end-to-end
-    # latency. NVENC remains an explicit operator option for warm/batched use.
-    if config is None or not config.get("gpu_compression", False):
-        return None
+    if config is None:
+        raise GpuUnavailable("GPU compression is required; CPU fallback is disabled")
+    if profile not in ("smallest", "fast"):
+        raise ValueError("Unsupported GPU compression profile")
     return GpuClient(config, progress).run(source, folder, {"task": "compress", "model": "base",
-        "source_lang": None, "transcribe": False, "separate": False, "duration_ms": duration_ms})
+        "source_lang": None, "transcribe": False, "separate": False, "duration_ms": duration_ms,
+        "compression_profile": profile})
 
 
 def synthesize_speech(text, voice, rate="+0%"):

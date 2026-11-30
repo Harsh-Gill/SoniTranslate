@@ -78,20 +78,19 @@ class ClientTests(unittest.TestCase):
         self.assertFalse(result["terminated"])
         self.assertEqual(client.call.call_count, 1)
 
-    def test_compression_does_not_rent_a_gpu_without_explicit_opt_in(self):
-        with patch.object(gpu_client, "configuration", return_value={"enabled": True}), patch.object(gpu_client, "GpuClient") as client:
-            self.assertIsNone(gpu_client.compress("source", "folder", 1000))
-            client.assert_not_called()
-        with patch.object(gpu_client, "configuration", return_value={"enabled": True, "gpu_compression": True}), patch.object(gpu_client, "GpuClient") as client:
-            client.return_value.run.return_value = {"gpu": "T4"}
-            self.assertEqual(gpu_client.compress("source", "folder", 1000), {"gpu": "T4"})
-            self.assertEqual(client.return_value.run.call_args[0][2]["task"], "compress")
+    def test_compression_requires_gpu_for_both_profiles(self):
+        with patch.object(gpu_client,"configuration",return_value=None):
+            with self.assertRaises(gpu_client.GpuUnavailable):gpu_client.compress("source","folder",1000)
+        with patch.object(gpu_client,"configuration",return_value={"enabled":True}),patch.object(gpu_client,"GpuClient") as client:
+            client.return_value.run.return_value={"gpu":"T4"}
+            for profile in ("smallest","fast"):
+                self.assertEqual(gpu_client.compress("source","folder",1000,profile=profile),{"gpu":"T4"})
+                self.assertEqual(client.return_value.run.call_args[0][2]["compression_profile"],profile)
 
-    def test_disabled_configuration_preserves_cpu_and_supplied_srt_path(self):
-        with patch.object(gpu_client, "configuration", return_value=None):
-            self.assertIsNone(gpu_client.preprocess("missing", "missing", "base", "en", True, True, 1000))
-        with patch.object(gpu_client, "configuration", return_value={"enabled": True}):
-            self.assertIsNone(gpu_client.preprocess("missing", "missing", "base", "en", False, False, 1000))
+    def test_missing_gpu_fails_heavy_preprocessing_but_supplied_artifacts_need_no_rental(self):
+        with patch.object(gpu_client,"configuration",return_value=None):
+            with self.assertRaises(gpu_client.GpuUnavailable):gpu_client.preprocess("missing","missing","base","en",True,True,1000)
+            self.assertIsNone(gpu_client.preprocess("missing","missing","base","en",False,False,1000))
 
 
 class BrokerTests(unittest.TestCase):
@@ -109,7 +108,7 @@ class BrokerTests(unittest.TestCase):
 
     def test_invalid_model_and_task_are_rejected(self):
         for options in ({"task": "shell", "duration_ms": 1000}, {"model": "arbitrary", "duration_ms": 1000},
-                        {"source_lang": "en; command", "duration_ms": 1000}):
+                        {"source_lang": "en; command", "duration_ms": 1000}, {"compression_profile":"cpu", "duration_ms":1000}):
             with self.assertRaises(ValueError):
                 self.broker.validate_options(options)
 

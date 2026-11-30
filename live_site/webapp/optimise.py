@@ -3,7 +3,7 @@ Production media optimisation profiles (MarinePals handoff).
 
 Two profiles:
   - Audio  → libmp3lame 64k mono .mp3
-  - Video  → libx264 veryslow CRF 28 high@4.1 yuv420p + AAC 64k mono + faststart
+  - Video  → mandatory GPU h264_nvenc p7 CQ28 (smallest) or p5 CQ26 (fast)
 
 Both include the "original-if-smaller" safety guard: if the optimised file
 ends up larger than the source, we keep a copy of the source instead so the
@@ -18,8 +18,6 @@ import json
 import shutil
 import subprocess
 import tempfile
-import selectors
-import time
 from pathlib import Path
 
 
@@ -27,41 +25,7 @@ VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma"}
 
 
-def _run(cmd: list[str], timeout: int, progress=None, duration=None) -> tuple[bool, str]:
-    if not progress or not duration:
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-            return (r.returncode == 0, (r.stderr or "")[-2000:])
-        except Exception as e:
-            return (False, str(e))
-    # FFmpeg reports encoded timestamps; drain stderr to disk to avoid pipe deadlocks.
-    command=[cmd[0], '-progress', 'pipe:1', '-nostats', *cmd[1:]]
-    with tempfile.TemporaryFile(mode='w+b') as errors:
-        process=subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors)
-        selector=selectors.DefaultSelector();selector.register(process.stdout,selectors.EVENT_READ)
-        deadline=time.monotonic()+timeout;buffer=b'';last=-1
-        try:
-            while selector.get_map():
-                if time.monotonic()>deadline:
-                    raise subprocess.TimeoutExpired(command,timeout)
-                for key,_ in selector.select(timeout=1):
-                    block=__import__('os').read(key.fileobj.fileno(),4096)
-                    if not block:
-                        selector.unregister(key.fileobj);continue
-                    buffer+=block
-                    while b'\n' in buffer:
-                        line,buffer=buffer.split(b'\n',1)
-                        if line.startswith(b'out_time_us='):
-                            try:percent=max(0,min(99,int(float(line.split(b'=',1)[1])/1e6/duration*100)))
-                            except ValueError:continue
-                            if percent>last:
-                                progress(f'Compressing source media · {percent}% encoded');last=percent
-            code=process.wait(timeout=max(1,deadline-time.monotonic()))
-            errors.seek(0);return code==0,errors.read().decode(errors='replace')[-2000:]
-        except Exception as error:
-            process.kill();process.wait();return False,str(error)
-        finally:
-            selector.close();process.stdout.close()
+from encoder_progress import run_encoder as _run
 
 
 def get_format_duration_sec(path: str | Path) -> float | None:
@@ -111,31 +75,6 @@ def optimise_audio_to_mp3(input_path: Path, output_path: Path, progress=None) ->
     return _run(cmd, timeout=900, progress=progress, duration=get_format_duration_sec(input_path))
 
 
-def optimise_video_h264(input_path: Path, output_path: Path, profile="fast", progress=None) -> tuple[bool, str]:
-    cmd = [
-        "ffmpeg", "-y", "-i", str(input_path),
-        "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-        "-c:v", "libx264", "-preset", "veryslow", "-crf", "28",
-        "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.1",
-        "-x264-params", "ref=6:bframes=8:aq-mode=3:psy-rd=1.0,0.15",
-        "-c:a", "aac", "-b:a", "64k", "-ac", "1",
-        "-movflags", "+faststart",
-        str(output_path),
-    ]
-    if profile == "fast":
-        start = cmd.index("-preset")
-        cmd[start + 1] = "veryfast"
-        cmd[cmd.index("-crf") + 1] = "26"
-        start = cmd.index("-x264-params")
-        del cmd[start:start + 2]
-        cmd[1:1] = ["-threads", "2"]
-    duration = get_format_duration_sec(input_path)
-    if duration is not None:
-        cmd[-1:-1] = ["-t", f"{duration:.6f}"]
-    # Big videos at veryslow can take a while; give ffmpeg up to 2 hours.
-    return _run(cmd, timeout=7200, progress=progress, duration=duration)
-
-
 @_metric_phase('media_optimisation')
 def optimise_media(
     input_path: str | Path,
@@ -169,19 +108,16 @@ def optimise_media(
     if ext in VIDEO_EXTS:
         kind = "video"
         output_path = output_path.with_suffix(".mp4")
-        if profile == "fast":
-            from gpu_client import compress as gpu_compress
-            duration = get_format_duration_sec(input_path)
-            if duration is None:
-                return {"ok": False, "reason": "Could not read video duration"}
-            with tempfile.TemporaryDirectory(prefix="sonitranslate_gpu_video_") as temp:
-                gpu_result = gpu_compress(input_path, temp, round(duration * 1000), progress)
-                if gpu_result:
-                    shutil.copy2(Path(temp) / "video.mp4", output_path)
-        if gpu_result:
-            ok, err = True, ""
-        else:
-            ok, err = optimise_video_h264(input_path, output_path, profile, progress)
+        from gpu_client import compress as gpu_compress, GpuUnavailable
+        duration = get_format_duration_sec(input_path)
+        if duration is None:
+            return {"ok": False, "reason": "Could not read video duration"}
+        with tempfile.TemporaryDirectory(prefix="sonitranslate_gpu_video_") as temp:
+            gpu_result = gpu_compress(input_path, temp, round(duration * 1000), progress, profile=profile)
+            if not gpu_result:
+                raise GpuUnavailable("GPU compression did not return a verified result; CPU fallback is disabled")
+            shutil.copy2(Path(temp) / "video.mp4", output_path)
+        ok, err = True, ""
     elif ext in AUDIO_EXTS:
         kind = "audio"
         output_path = output_path.with_suffix(".mp3")
@@ -241,7 +177,7 @@ def optimise_media(
         "ok": True,
         "compute_backend": "gpu" if gpu_result else "cpu",
         "gpu_lease": gpu_result.get("lease") if gpu_result else None,
-        "profile": "h264_nvenc p5 CQ26" if gpu_result else profile,
+        "profile": ("h264_nvenc p7 CQ28" if profile=="smallest" else "h264_nvenc p5 CQ26") if gpu_result else profile,
         "kind": kind,
         "output_path": str(output_path),
         "source_size": src_size,

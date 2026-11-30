@@ -85,9 +85,11 @@ def validate_options(options):
     duration = options.get("duration_ms")
     if not isinstance(duration, int) or not 0 < duration <= 6 * 3600 * 1000:
         raise ValueError("Invalid source duration")
+    profile=options.get("compression_profile","smallest")
+    if profile not in ("smallest","fast"):raise ValueError("Unsupported GPU compression profile")
     return {"task": task, "model": model, "source_lang": language,
             "duration_ms": duration, "transcribe": bool(options.get("transcribe", True)),
-            "separate": bool(options.get("separate", True))}
+            "separate": bool(options.get("separate", True)), "compression_profile":profile}
 
 
 def settle_budget():
