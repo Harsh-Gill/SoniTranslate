@@ -78,6 +78,7 @@ ALLOWED_EXTENSIONS = {
     ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma",
 }
 
+from retry_cache import save_preprocessed, load_preprocessed, clear_preprocessed, cache_path
 from chunk_uploads import ChunkUploads, CHUNK_BYTES
 CHUNK_UPLOADS = ChunkUploads(DATA_DIR / "upload_parts", SECURITY.max_upload, ALLOWED_EXTENSIONS)
 
@@ -136,9 +137,13 @@ def init_db():
         if "job_type" not in existing:
             conn.execute("ALTER TABLE jobs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'translate'")
 
-        for column, declaration in {"compute_backend":"TEXT NOT NULL DEFAULT 'cpu'", "gpu_lease_seconds":"REAL", "gpu_estimated_cost":"REAL", "compression_profile":"TEXT NOT NULL DEFAULT 'smallest'", "language_errors":"TEXT NOT NULL DEFAULT '{}'"}.items():
+        for column, declaration in {"compute_backend":"TEXT NOT NULL DEFAULT 'cpu'", "gpu_lease_seconds":"REAL", "gpu_estimated_cost":"REAL", "compression_profile":"TEXT NOT NULL DEFAULT 'smallest'", "language_errors":"TEXT NOT NULL DEFAULT '{}'", "stage":"TEXT NOT NULL DEFAULT 'queued'", "compression_status":"TEXT NOT NULL DEFAULT 'not_requested'", "compression_summary":"TEXT NOT NULL DEFAULT ''", "retrying":"INTEGER NOT NULL DEFAULT 0"}.items():
             if column not in existing:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {declaration}")
+
+        conn.execute("UPDATE jobs SET compression_status='completed',compression_summary=progress WHERE job_type='combined' AND progress LIKE 'Source compressed%' AND compression_status='not_requested'")
+        conn.execute("UPDATE jobs SET compression_status=CASE WHEN status='completed' THEN 'completed' WHEN status IN ('queued','processing') THEN 'queued' ELSE 'failed' END,compression_summary=CASE WHEN status='completed' THEN progress ELSE '' END WHERE job_type='optimise' AND compression_status='not_requested'")
+        conn.execute("UPDATE jobs SET stage=status WHERE status IN ('completed','partial','failed')")
 
         # Recover stale jobs: mark any processing/queued jobs as failed on startup
         stale = conn.execute(
@@ -172,6 +177,13 @@ def update_job(job_id: str, **kwargs):
     """Update job fields in the database."""
     if not kwargs:
         return
+    if 'stage' not in kwargs:
+        message=str(kwargs.get('progress','')).lower()
+        if kwargs.get('status') in ('completed','partial','failed','queued'):kwargs['stage']=kwargs['status']
+        elif 'retrying' in message:kwargs['stage']='retrying_failed'
+        elif 'compress' in message or 'optimis' in message:kwargs['stage']='compressing'
+        elif 'processing' in message and 'languages' in message:kwargs['stage']='translation_and_speech'
+        elif 'preprocess' in message or 'transcrib' in message:kwargs['stage']='preprocessing'
     cols = ", ".join(f"{k} = ?" for k in kwargs)
     vals = list(kwargs.values())
     vals.append(job_id)
@@ -208,7 +220,7 @@ def process_optimise_job(job_id: str):
     if not job:
         return
 
-    update_job(job_id, status="processing", started_at=datetime.now().isoformat(),
+    update_job(job_id, status="processing",compression_status="processing", started_at=datetime.now().isoformat(),
                progress="Optimising media...")
 
     upload_path = UPLOAD_DIR / job["filename"]
@@ -225,13 +237,13 @@ def process_optimise_job(job_id: str):
         result = optimise_media(upload_path, out_path, profile=job.get("compression_profile") or "fast",
             progress=lambda message: update_job(job_id, progress=message))
     except Exception as e:
-        update_job(job_id, status="failed",
+        update_job(job_id, status="failed",compression_status="failed",
                    error=f"Optimise crashed: {e}",
                    finished_at=datetime.now().isoformat())
         return
 
     if not result.get("ok"):
-        update_job(job_id, status="failed",
+        update_job(job_id, status="failed",compression_status="failed",
                    error=result.get("reason", "optimise failed"),
                    finished_at=datetime.now().isoformat())
         return
@@ -253,13 +265,13 @@ def process_optimise_job(job_id: str):
         parts.append("⚠ A/V drift")
     summary = " · ".join(parts)
 
-    update_job(job_id, status="completed",
+    update_job(job_id, status="completed",compression_status="completed",compression_summary=summary,
                progress=summary,
                completed_langs="optimise",
                finished_at=datetime.now().isoformat())
 
 
-def process_translation_job(job_id: str):
+def process_translation_job(job_id: str, retry_only: bool = False):
     """Run the translation pipeline in a background thread."""
     job = get_job(job_id)
     if not job:
@@ -275,6 +287,10 @@ def process_translation_job(job_id: str):
 
     upload_path = UPLOAD_DIR / job["filename"]
     target_langs = job["target_langs"].split(",")
+    work_langs = [code for code in job.get("failed_langs", "").split(",") if code] if retry_only else target_langs
+    if retry_only and not work_langs:
+        work_langs=[code for code in target_langs if code not in job.get("completed_langs", "").split(",")]
+    if not work_langs:return "completed"
     voice_mode = job["voice_mode"]
     whisper_model = job["whisper_model"]
     remove_vocals = bool(job["remove_vocals"])
@@ -310,7 +326,8 @@ def process_translation_job(job_id: str):
         else:
             update_job(job_id, progress="Preprocessing audio (transcribe, separate vocals)...")
 
-        preprocessed = preprocess_audio(
+        cached = load_preprocessed(DATA_DIR,job_id) if retry_only else None
+        preprocessed = cached or preprocess_audio(
             input_file=str(upload_path),
             source_lang=job["source_lang"] or None,
             whisper_model=whisper_model,
@@ -331,6 +348,7 @@ def process_translation_job(job_id: str):
         )
         return "failed"
 
+    preprocessed=save_preprocessed(DATA_DIR,job_id,preprocessed)
     info = preprocessed.get("gpu_metrics") or {}
     lease = info.get("lease") or {}
     update_job(job_id, compute_backend=preprocessed.get("compute_backend", "cpu"),
@@ -339,7 +357,8 @@ def process_translation_job(job_id: str):
         # Export the English (source) SRT once
         from translate_audio import export_srt
         stem = Path(job["filename"]).stem
-        export_srt(preprocessed["segments"], str(job_output_dir / f"{stem}__en.srt"))
+        if not retry_only or not (job_output_dir / f"{stem}__en.srt").exists():
+            export_srt(preprocessed["segments"], str(job_output_dir / f"{stem}__en.srt"))
 
         failure_reasons={}
         def run_language(lang):
@@ -394,14 +413,14 @@ def process_translation_job(job_id: str):
 
         # Keep at most six pending tasks per job. The shared pool bounds all
         # jobs together; refilling only after completion lets other jobs enter.
-        remaining=iter(target_langs)
+        remaining=iter(work_langs)
         pending={}
-        outcomes={}
+        outcomes={code:True for code in job.get("completed_langs", "").split(",") if code and retry_only}
         def schedule_next():
             lang=next(remaining,None)
             if lang is not None:
                 pending[_metric_submit(LANGUAGE_POOL,run_language,lang)]=lang
-        for _ in range(min(6,len(target_langs))):
+        for _ in range(min(6,len(work_langs))):
             schedule_next()
         while pending:
             update_job(job_id,current_lang=",".join(pending.values()),
@@ -445,22 +464,35 @@ def process_translation_job(job_id: str):
             future.cancel()
         if outstanding:
             wait(outstanding)
-        shutil.rmtree(preprocessed["work_dir"], ignore_errors=True)
+        if Path(preprocessed['work_dir']).resolve()!=cache_path(DATA_DIR,job_id).resolve():
+            shutil.rmtree(preprocessed['work_dir'],ignore_errors=True)
+        elif not failed and job.get('job_type')!='combined':clear_preprocessed(DATA_DIR,job_id)
 
 
 @_trace_job
-def process_job(job_id: str):
+def process_job(job_id: str,retry_only: bool=False):
+    try:
+        return _process_job(job_id,retry_only)
+    finally:
+        update_job(job_id,retrying=0)
+
+def _process_job(job_id: str,retry_only: bool=False):
     job = get_job(job_id)
     if not job:
         return
     if job.get("job_type") != "combined":
-        return process_translation_job(job_id)
+        return process_translation_job(job_id,retry_only)
     translation_status = "failed"
     try:
-        translation_status = process_translation_job(job_id) or "failed"
+        translation_status = process_translation_job(job_id,retry_only) or "failed"
     except Exception as error:
         print(f"[JOB {job_id}] Translation phase failed: {error}")
-    update_job(job_id, status="processing", finished_at=None, current_lang="", progress="Compressing source media…")
+    if retry_only and job.get('compression_status')=='completed':
+        status='completed' if translation_status=='completed' else 'partial'
+        update_job(job_id,status=status,error=None if status=='completed' else 'Some languages failed after retry',progress=job.get('compression_summary') or job.get('progress',''),finished_at=datetime.now().isoformat())
+        if status=='completed':clear_preprocessed(DATA_DIR,job_id)
+        return
+    update_job(job_id, status="processing", compression_status="processing", finished_at=None, current_lang="", progress="Compressing source media…")
     output_dir = OUTPUT_DIR / job_id
     output_dir.mkdir(exist_ok=True)
     compression_ok = False
@@ -485,9 +517,10 @@ def process_job(job_id: str):
         print(f"[JOB {job_id}] Compression failed: {error}")
     any_translation = bool(get_job(job_id).get("completed_langs"))
     status = "completed" if translation_status == "completed" and compression_ok else "partial" if any_translation or compression_ok else "failed"
-    update_job(job_id, status=status, progress=summary, current_lang="",
+    update_job(job_id, status=status, progress=summary, current_lang="", compression_status="completed" if compression_ok else "failed",compression_summary=summary,
         error=None if status == "completed" else "One or more translation/compression steps failed. Available files are retained.",
         finished_at=datetime.now().isoformat())
+    if status=="completed":clear_preprocessed(DATA_DIR,job_id)
 
 
 # ─── FastAPI App ────────────────────────────────────────────────────────────
@@ -694,7 +727,7 @@ async def create_job(
             ),
         )
 
-    update_job(job_id, job_type="combined" if workflow == "both" else "translate", compression_profile=compression_profile)
+    update_job(job_id, job_type="combined" if workflow == "both" else "translate", compression_profile=compression_profile,compression_status="queued" if workflow=="both" else "not_requested")
 
     # Start worker thread
     JOB_POOL.submit(process_job, job_id)
@@ -745,7 +778,7 @@ async def create_optimise_job(
             ),
         )
 
-    update_job(job_id, compression_profile=profile)
+    update_job(job_id, compression_profile=profile,compression_status="queued")
     JOB_POOL.submit(process_job, job_id)
 
     return {"job_id": job_id, "status": "queued", "type": "optimise"}
@@ -861,12 +894,33 @@ async def download_all(job_id: str, _auth=Depends(require_auth)):
     )
 
 
+@app.post('/api/jobs/{job_id}/retry')
+async def retry_failed(job_id: str,_auth=Depends(require_auth)):
+    with get_db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+        if not row:raise HTTPException(404,'Job not found')
+        job=dict(row)
+        if job['status'] not in ('partial','failed') or job.get('retrying'):raise HTTPException(409,'This job is already running or has no failed work')
+        if db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','processing')").fetchone()[0]>=20:raise HTTPException(429,'Queue full; retry when a job finishes')
+        failed=[c for c in job.get('failed_langs','').split(',') if c]
+        if not failed and job['job_type']!='optimise':failed=[c for c in job['target_langs'].split(',') if c and c not in job.get('completed_langs','').split(',')]
+        if not failed and job['job_type']!='optimise' and job.get('compression_status')=='completed':raise HTTPException(409,'No failed work to retry')
+        db.execute("UPDATE jobs SET status='queued',stage='queued',retrying=1,error=NULL,finished_at=NULL WHERE id=?",(job_id,))
+    JOB_POOL.submit(process_job,job_id,True)
+    return {'job_id':job_id,'status':'queued','retry_languages':failed,'retry_compression':job.get('compression_status')!='completed' and job['job_type'] in ('optimise','combined')}
+
+
 @app.delete("/api/jobs/{job_id}")
 async def delete_job(job_id: str, _auth=Depends(require_auth)):
     """Delete a job and its files."""
     job = get_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+
+    if job["status"] in ("queued","processing"):
+        raise HTTPException(409,"Wait for processing to finish before deleting this job")
+    clear_preprocessed(DATA_DIR,job_id)
 
     # Allow deleting stale processing jobs (no active thread tracking)
     # Only block deletion if we had a way to check the thread is alive

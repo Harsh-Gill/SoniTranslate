@@ -152,6 +152,24 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(preprocessing.call_count,1)
         self.assertEqual(retry_job['failed_langs'],'')
         self.assertEqual(json.loads(retry_job['language_errors']),{})
+        # Public row retry claims only missing languages and rejects duplicate clicks.
+        with m.get_db() as db:
+            db.execute("UPDATE jobs SET status='completed'")
+            db.execute("UPDATE jobs SET status='partial',target_langs='hi,th',completed_langs='hi',failed_langs='th',job_type='combined',compression_status='completed',compression_summary='Source compressed · 50% smaller' WHERE id=?",(created.json()['job_id'],))
+        route_id=created.json()['job_id']
+        with patch.object(m,'JOB_POOL',Mock()) as queue:
+            response=c.post('/api/jobs/'+route_id+'/retry',headers={'Origin':'https://aichatbot.marinepals.com'})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json()['retry_languages'],['th'])
+            self.assertFalse(response.json()['retry_compression'])
+            self.assertEqual(c.post('/api/jobs/'+route_id+'/retry',headers={'Origin':'https://aichatbot.marinepals.com'}).status_code,409)
+            queue.submit.assert_called_once_with(m.process_job,route_id,True)
+        preserved=dict(retry_job,job_type='combined',compression_status='completed',compression_summary='Source compressed · 50% smaller')
+        with patch.object(m,'get_job',return_value=preserved),patch.object(m,'update_job',side_effect=lambda j,**v:preserved.update(v)),patch.object(m,'process_translation_job',return_value='completed') as translate,patch.object(m,'optimise_media') as encode:
+            m.process_job.__wrapped__(jobid,True)
+            translate.assert_called_once_with(jobid,True)
+            encode.assert_not_called()
+        self.assertEqual(preserved['status'],'completed')
         m.LANGUAGE_POOL.shutdown(wait=True)
 
 

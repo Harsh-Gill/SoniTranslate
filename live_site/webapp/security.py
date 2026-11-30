@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
 
-PUBLIC_FIELDS = frozenset('id filename source_lang target_langs voice_mode max_speakers whisper_model remove_vocals original_volume status progress current_lang completed_langs failed_langs output_format srt_filename translation_engine created_at started_at finished_at job_type output_files compute_backend gpu_lease_seconds gpu_estimated_cost compression_profile language_errors'.split())
+PUBLIC_FIELDS = frozenset('id filename source_lang target_langs voice_mode max_speakers whisper_model remove_vocals original_volume status progress current_lang completed_langs failed_langs output_format srt_filename translation_engine created_at started_at finished_at job_type output_files compute_backend gpu_lease_seconds gpu_estimated_cost compression_profile language_errors stage compression_status compression_summary retrying'.split())
 
 
 def public_job(job):

@@ -344,6 +344,18 @@ async function stageMedia(file, progress) {
     }
 
     const expandedJobs = new Set();
+    const retryRequests = new Set();
+    async function retryFailed(jobId) {
+        if (retryRequests.has(jobId)) return;
+        retryRequests.add(jobId);
+        try {
+            const response=await fetch(`/api/jobs/${jobId}/retry`,{method:'POST'});
+            const result=await response.json();
+            if (!response.ok) throw new Error(result.detail || 'Could not retry failed work');
+            await loadJobs();
+        } catch(error) { alert(error.message); }
+        finally { retryRequests.delete(jobId); }
+    }
     function toggleFiles(jobId) {
         if (expandedJobs.has(jobId)) expandedJobs.delete(jobId); else expandedJobs.add(jobId);
         const row = document.getElementById('files-' + jobId);
@@ -353,8 +365,8 @@ async function stageMedia(file, progress) {
     }
     function compressionValues(job) {
         if (!['optimise', 'combined'].includes(job.job_type)) return {reduction:'—', duration:'—', note:'Compression not requested'};
-        if (['queued','processing'].includes(job.status)) return {reduction:'Pending', duration:'Pending', note:''};
-        const summary = job.progress || '';
+        if (['queued','processing'].includes(job.status) && job.compression_status !== 'completed') return {reduction:'Pending', duration:'Pending', note:''};
+        const summary = job.compression_summary || job.progress || '';
         const savings = summary.match(/(\d+(?:\.\d+)?)% smaller/);
         const duration = summary.match(/Δdur\s*([+-]?\d+(?:\.\d+)?)s/);
         const kept = /kept original|original retained/i.test(summary);
@@ -384,6 +396,9 @@ async function stageMedia(file, progress) {
             const displayName = (job.filename || '').replace(/^[a-f0-9]+_/, '');
             const backend = job.compute_backend === 'gpu' ? 'GPU' : job.compute_backend === 'gpu_requested' ? 'GPU requested' : 'CPU';
             const compression = compressionValues(job);
+            const stageNames={queued:'Waiting in queue',preprocessing:'Transcription & vocal separation',translation_and_speech:'Translation & speech generation',retrying_failed:'Retrying failed languages',compressing:'Compressing source file',completed:'All requested steps complete',partial:'Some requested steps need retry',failed:'Processing stopped'};
+            const stage=stageNames[job.stage] || (active ? 'Processing' : stageNames[job.status] || '');
+            const retryButton=['partial','failed'].includes(job.status) ? `<button class="btn btn-sm btn-primary" data-action="retryFailed" data-job-id="${job.id}" ${job.retrying || retryRequests.has(job.id) ? 'disabled' : ''}>Retry failed only${failed.length ? ` (${failed.length})` : ''}</button>` : '';
             const progress = active ? job.progress || 'Waiting to start…' : optimise ? '' : `${completed.length}/${targets.length} languages complete${failed.length ? ` · ${failed.length} failed` : ''}`;
             const detailButton = `<button class="btn btn-sm" data-action="toggleFiles" data-job-id="${job.id}" aria-expanded="${expandedJobs.has(job.id)}" aria-controls="files-${job.id}">View details</button>`;
             const actions = files.length > 1 ? `<a class="btn btn-sm btn-download-all" href="/api/jobs/${job.id}/download-all" download>Download ZIP</a><button class="btn btn-sm" data-action="toggleFiles" data-job-id="${job.id}" aria-expanded="${expandedJobs.has(job.id)}" aria-controls="files-${job.id}">View details (${files.length} files)</button>` : files.length === 1 ? `<a class="btn btn-sm btn-download-all" href="${escapeHtml(files[0].url)}" download>Download · ${Number(files[0].size_mb)} MB</a>` : '<small>Not available yet</small>';
@@ -394,7 +409,7 @@ async function stageMedia(file, progress) {
                 return `<a href="${escapeHtml(file.url)}" download title="${escapeHtml(file.name)}"><span>${escapeHtml(label)}</span><small>${Number(file.size_mb)} MB</small></a>`;
             }).join('');
             const detail = `<dl class="job-detail"><div><dt>Full file name</dt><dd>${escapeHtml(displayName)}</dd></div><div><dt>Submitted</dt><dd>${escapeHtml(date)}</dd></div><div><dt>Job ID</dt><dd>${escapeHtml(job.id)}</dd></div><div><dt>Status and progress</dt><dd>${escapeHtml(progress || job.status)}</dd></div><div><dt>Completed languages</dt><dd>${escapeHtml(completed.join(', ') || 'None yet')}</dd></div><div><dt>Failed languages</dt><dd>${escapeHtml(failed.join(', ') || 'None')}</dd></div></dl>`;
-            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span><small>${escapeHtml(job.id)}</small></td><td>${optimise ? 'Compression' : `${job.job_type === 'combined' ? 'Translate + compress' : 'Translation'} · ${targets.length} languages`}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><div class="progress-text">${escapeHtml(progress)}</div>${job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td class="compression-result"><strong>${escapeHtml(compression.reduction)}</strong>${compression.note && !compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td class="compression-result"><span class="duration-value">${escapeHtml(compression.duration)}</span>${compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${actions}${files.length > 1 ? '' : detailButton}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${`<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="7">${detail}<div class="files-grid">${links}</div></td></tr>`}`;
+            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span><small>${escapeHtml(job.id)}</small></td><td>${optimise ? 'Compression only' : job.job_type === 'combined' ? 'Translation + compression' : 'Translation only'}${!optimise ? `<small>${targets.length} target languages</small>` : ''}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><small><strong>Stage:</strong> ${escapeHtml(stage)}</small><div class="progress-text">${escapeHtml(progress)}</div>${job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td class="compression-result"><strong>${escapeHtml(compression.reduction)}</strong>${compression.note && !compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td class="compression-result"><span class="duration-value">${escapeHtml(compression.duration)}</span>${compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${retryButton}${actions}${files.length > 1 ? '' : detailButton}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${`<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="7">${detail}<div class="files-grid">${links}</div></td></tr>`}`;
         }).join('')}</tbody></table></div>`;
     }
 
@@ -437,7 +452,7 @@ async function stageMedia(file, progress) {
     loadLanguages();
     loadJobs();
 
-const actions = {clearSrt, toggleFiles, selectAllLangs, deselectAllLangs, prevPage, nextPage, downloadAll, deleteJob, refreshJob};
+const actions = {retryFailed, clearSrt, toggleFiles, selectAllLangs, deselectAllLangs, prevPage, nextPage, downloadAll, deleteJob, refreshJob};
 document.addEventListener('click', event => {
     const button = event.target.closest('[data-action]');
     if (button && actions[button.dataset.action]) actions[button.dataset.action](button.dataset.jobId);

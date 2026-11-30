@@ -85,7 +85,7 @@ def main(args):
                     names=[n for n in z.namelist() if n.endswith('__'+lang+'.mp3')];assert len(names)==1;name=names[0];assert Path(name).name==name;path=folder/name;path.write_bytes(z.read(name));pcm=subprocess.check_output(['ffmpeg','-v','error','-i',str(path),'-ac','1','-ar','24000','-f','s16le','-']);ms=len(pcm)/2/24000*1000;path.unlink();audio.append({'language':lang,'duration_ms':ms,'exact':abs(ms-job['source_duration_ms'])<.03})
                     names=[n for n in z.namelist() if n.endswith('__'+lang+'.srt')];assert len(names)==1;rows=cues(z.read(names[0]).decode('utf-8-sig'));ok=readable_cues(rows,job['source_duration_ms']) and all(target_script_valid(t,lang) for a,b,t in rows);subs.append({'language':lang,'cues':len(rows),'passed':ok})
             job['audio_validation']=audio;job['subtitle_validation']=subs
-            job['validated']=job['status']=='completed' and len(audio)==22 and all(v['exact'] for v in audio) and all(v['passed'] for v in subs) and job['max_tempo']<=1.5
+            job['validated']=job['status']=='completed' and len(audio)==len([c for c in job['target_langs'].split(',') if c]) and all(v['exact'] for v in audio) and all(v['passed'] for v in subs) and job['max_tempo']<=1.5
         job['validated']=job['validated'] and job['uploaded_sha256_matches_original'] and not job['unpriced_requests'];save('job_validated',job_id=job['job_id'],passed=job['validated'])
     state['accepted']=all(j['validated'] for j in jobs);save('validation_finished',accepted=state['accepted'])
 
