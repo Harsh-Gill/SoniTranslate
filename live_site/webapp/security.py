@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
 
-PUBLIC_FIELDS = frozenset('id filename source_lang target_langs voice_mode max_speakers whisper_model remove_vocals original_volume status progress current_lang completed_langs failed_langs output_format srt_filename translation_engine created_at started_at finished_at job_type output_files compute_backend gpu_lease_seconds gpu_estimated_cost compression_profile language_errors stage compression_status compression_summary retrying'.split())
+PUBLIC_FIELDS = frozenset('id filename source_lang target_langs voice_mode max_speakers whisper_model remove_vocals original_volume status progress current_lang completed_langs failed_langs output_format srt_filename translation_engine created_at started_at finished_at job_type output_files compute_backend gpu_lease_seconds gpu_estimated_cost compression_profile language_errors stage compression_status compression_summary retrying running_languages compression_progress'.split())
 
 
 def public_job(job):
@@ -40,6 +40,11 @@ def public_job(job):
     if result['language_errors']:
         labels={'th':'Thai','bn':'Bengali','si':'Sinhala','my':'Burmese'}
         result['error']='; '.join(labels.get(lang,lang)+': '+reason for lang,reason in result['language_errors'].items())
+    try:
+        running=json.loads(job.get('running_languages') or '{}')
+        result['running_languages']={code:str(stage)[:160] for code,stage in running.items()
+            if re.fullmatch(r'[a-z]{2,3}',code) and isinstance(stage,str)} if isinstance(running,dict) else {}
+    except (ValueError,TypeError):result['running_languages']={}
     return result
 
 

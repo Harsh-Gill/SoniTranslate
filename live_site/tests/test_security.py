@@ -92,6 +92,11 @@ class SecurityTests(unittest.TestCase):
         r=c.get(f'/outputs/{jobid}/audio.mp3');self.assertEqual(r.status_code,200);self.assertEqual(r.content,b'test');self.assertIn('attachment',r.headers['content-disposition'])
         self.assertEqual(c.get(f'/outputs/{jobid}/%2e%2e%2fmain.py').status_code,404)
         self.assertEqual(c.get('/openapi.json').status_code,404)
+        m.update_job(created.json()['job_id'],progress='Compressing source media · 37% encoded')
+        with m.get_db() as db:self.assertEqual(db.execute('SELECT compression_progress FROM jobs WHERE id=?',(created.json()['job_id'],)).fetchone()[0],37)
+        m.update_job(created.json()['job_id'],compression_status='completed')
+        with m.get_db() as db:self.assertEqual(db.execute('SELECT compression_progress FROM jobs WHERE id=?',(created.json()['job_id'],)).fetchone()[0],100)
+
         in_progress={'id':jobid,'filename':'file.mp4','job_type':'optimise','status':'processing'}
         m.get_job=lambda j:in_progress if j==jobid else None
         self.assertEqual(c.get('/api/jobs/'+jobid).json()['output_files'],[])
@@ -144,11 +149,15 @@ class SecurityTests(unittest.TestCase):
         calls={'th':0,'hi':0}
         def translate(preprocessed, **options):
             lang=options['target_lang'];calls[lang]+=1
+            self.assertIn(lang,json.loads(retry_job['running_languages']))
+            options['progress_callback']('Generating speech')
+            self.assertEqual(json.loads(retry_job['running_languages'])[lang],'Generating speech')
             if lang=='th' and calls[lang]==1:raise RuntimeError('Narration needs 1.57x speed, above maximum permitted speed 1.5x')
         preprocessing=Mock(return_value=dict(segments=[dict(start=0,end=1,text='Safety')],work_dir=str(self.root/'work')))
         with patch.object(m,'get_job',return_value=retry_job),patch.object(m,'update_job',side_effect=lambda j,**values:retry_job.update(values)),patch.object(m,'preprocess_audio',preprocessing),patch.object(m,'translate_from_preprocessed',side_effect=translate),patch.object(m,'gpu_configuration',return_value=None),patch.object(sys.modules['translate_audio'],'export_srt',lambda *args:None,create=True):
             self.assertEqual(m.process_translation_job(jobid),'completed')
         self.assertEqual(calls,{'th':2,'hi':1})
+        self.assertEqual(json.loads(retry_job['running_languages']),{})
         self.assertEqual(preprocessing.call_count,1)
         self.assertEqual(retry_job['failed_langs'],'')
         self.assertEqual(json.loads(retry_job['language_errors']),{})

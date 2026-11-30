@@ -137,7 +137,7 @@ def init_db():
         if "job_type" not in existing:
             conn.execute("ALTER TABLE jobs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'translate'")
 
-        for column, declaration in {"compute_backend":"TEXT NOT NULL DEFAULT 'cpu'", "gpu_lease_seconds":"REAL", "gpu_estimated_cost":"REAL", "compression_profile":"TEXT NOT NULL DEFAULT 'smallest'", "language_errors":"TEXT NOT NULL DEFAULT '{}'", "stage":"TEXT NOT NULL DEFAULT 'queued'", "compression_status":"TEXT NOT NULL DEFAULT 'not_requested'", "compression_summary":"TEXT NOT NULL DEFAULT ''", "retrying":"INTEGER NOT NULL DEFAULT 0"}.items():
+        for column, declaration in {"compute_backend":"TEXT NOT NULL DEFAULT 'cpu'", "gpu_lease_seconds":"REAL", "gpu_estimated_cost":"REAL", "compression_profile":"TEXT NOT NULL DEFAULT 'smallest'", "language_errors":"TEXT NOT NULL DEFAULT '{}'", "stage":"TEXT NOT NULL DEFAULT 'queued'", "compression_status":"TEXT NOT NULL DEFAULT 'not_requested'", "compression_summary":"TEXT NOT NULL DEFAULT ''", "retrying":"INTEGER NOT NULL DEFAULT 0", "running_languages":"TEXT NOT NULL DEFAULT '{}'", "compression_progress":"INTEGER NOT NULL DEFAULT 0"}.items():
             if column not in existing:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {declaration}")
 
@@ -177,6 +177,10 @@ def update_job(job_id: str, **kwargs):
     """Update job fields in the database."""
     if not kwargs:
         return
+    encoded=re.search(r'(\d+)% encoded',str(kwargs.get('progress','')))
+    if encoded:kwargs['compression_progress']=min(99,int(encoded[1]))
+    if kwargs.get('compression_status')=='completed':kwargs['compression_progress']=100
+    elif kwargs.get('compression_status') in ('queued','processing'):kwargs['compression_progress']=0
     if 'stage' not in kwargs:
         message=str(kwargs.get('progress','')).lower()
         if kwargs.get('status') in ('completed','partial','failed','queued'):kwargs['stage']=kwargs['status']
@@ -361,6 +365,13 @@ def process_translation_job(job_id: str, retry_only: bool = False):
             export_srt(preprocessed["segments"], str(job_output_dir / f"{stem}__en.srt"))
 
         failure_reasons={}
+        running_languages={}
+        language_state_lock=threading.Lock()
+        def language_state(lang,stage):
+            with language_state_lock:
+                if stage is None:running_languages.pop(lang,None)
+                else:running_languages[lang]=stage
+                update_job(job_id,running_languages=json.dumps(running_languages))
         def run_language(lang):
             output_file = str(job_output_dir / f"{stem}__{lang}.{output_format}")
 
@@ -384,6 +395,7 @@ def process_translation_job(job_id: str, retry_only: bool = False):
             effective_max_speakers = 1 if voice_mode in ("male", "female") else max_speakers
 
             try:
+                language_state(lang,"Translating text")
                 translate_from_preprocessed(
                     preprocessed,
                     target_lang=lang,
@@ -397,6 +409,7 @@ def process_translation_job(job_id: str, retry_only: bool = False):
                     openrouter_model=openrouter_model,
                     gemini_api_key=gemini_api_key,
                     gemini_model=gemini_model,
+                    progress_callback=lambda message: language_state(lang,message),
                 )
 
                 failure_reasons.pop(lang,None)
@@ -410,6 +423,8 @@ def process_translation_job(job_id: str, retry_only: bool = False):
                     'speech_unavailable' if 'Speech generation failed' in message else 'processing_error')
                 print(f"  [JOB {job_id}] Failed {lang}: {e}")
                 return False
+            finally:
+                language_state(lang,None)
 
         # Keep at most six pending tasks per job. The shared pool bounds all
         # jobs together; refilling only after completion lets other jobs enter.
@@ -474,7 +489,7 @@ def process_job(job_id: str,retry_only: bool=False):
     try:
         return _process_job(job_id,retry_only)
     finally:
-        update_job(job_id,retrying=0)
+        update_job(job_id,retrying=0,running_languages="{}")
 
 def _process_job(job_id: str,retry_only: bool=False):
     job = get_job(job_id)

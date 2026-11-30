@@ -18,6 +18,8 @@ import json
 import shutil
 import subprocess
 import tempfile
+import selectors
+import time
 from pathlib import Path
 
 
@@ -25,12 +27,41 @@ VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma"}
 
 
-def _run(cmd: list[str], timeout: int) -> tuple[bool, str]:
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return (r.returncode == 0, (r.stderr or "")[-2000:])
-    except Exception as e:
-        return (False, str(e))
+def _run(cmd: list[str], timeout: int, progress=None, duration=None) -> tuple[bool, str]:
+    if not progress or not duration:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            return (r.returncode == 0, (r.stderr or "")[-2000:])
+        except Exception as e:
+            return (False, str(e))
+    # FFmpeg reports encoded timestamps; drain stderr to disk to avoid pipe deadlocks.
+    command=[cmd[0], '-progress', 'pipe:1', '-nostats', *cmd[1:]]
+    with tempfile.TemporaryFile(mode='w+b') as errors:
+        process=subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors)
+        selector=selectors.DefaultSelector();selector.register(process.stdout,selectors.EVENT_READ)
+        deadline=time.monotonic()+timeout;buffer=b'';last=-1
+        try:
+            while selector.get_map():
+                if time.monotonic()>deadline:
+                    raise subprocess.TimeoutExpired(command,timeout)
+                for key,_ in selector.select(timeout=1):
+                    block=__import__('os').read(key.fileobj.fileno(),4096)
+                    if not block:
+                        selector.unregister(key.fileobj);continue
+                    buffer+=block
+                    while b'\n' in buffer:
+                        line,buffer=buffer.split(b'\n',1)
+                        if line.startswith(b'out_time_us='):
+                            try:percent=max(0,min(99,int(float(line.split(b'=',1)[1])/1e6/duration*100)))
+                            except ValueError:continue
+                            if percent>last:
+                                progress(f'Compressing source media · {percent}% encoded');last=percent
+            code=process.wait(timeout=max(1,deadline-time.monotonic()))
+            errors.seek(0);return code==0,errors.read().decode(errors='replace')[-2000:]
+        except Exception as error:
+            process.kill();process.wait();return False,str(error)
+        finally:
+            selector.close();process.stdout.close()
 
 
 def get_format_duration_sec(path: str | Path) -> float | None:
@@ -70,17 +101,17 @@ def get_stream_duration_sec(path: str | Path, stream: str = "v:0") -> float | No
         return None
 
 
-def optimise_audio_to_mp3(input_path: Path, output_path: Path) -> tuple[bool, str]:
+def optimise_audio_to_mp3(input_path: Path, output_path: Path, progress=None) -> tuple[bool, str]:
     cmd = [
         "ffmpeg", "-y", "-i", str(input_path),
         "-vn", "-ac", "1",
         "-c:a", "libmp3lame", "-b:a", "64k",
         str(output_path),
     ]
-    return _run(cmd, timeout=900)
+    return _run(cmd, timeout=900, progress=progress, duration=get_format_duration_sec(input_path))
 
 
-def optimise_video_h264(input_path: Path, output_path: Path, profile="fast") -> tuple[bool, str]:
+def optimise_video_h264(input_path: Path, output_path: Path, profile="fast", progress=None) -> tuple[bool, str]:
     cmd = [
         "ffmpeg", "-y", "-i", str(input_path),
         "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
@@ -102,7 +133,7 @@ def optimise_video_h264(input_path: Path, output_path: Path, profile="fast") -> 
     if duration is not None:
         cmd[-1:-1] = ["-t", f"{duration:.6f}"]
     # Big videos at veryslow can take a while; give ffmpeg up to 2 hours.
-    return _run(cmd, timeout=7200)
+    return _run(cmd, timeout=7200, progress=progress, duration=duration)
 
 
 @_metric_phase('media_optimisation')
@@ -150,11 +181,11 @@ def optimise_media(
         if gpu_result:
             ok, err = True, ""
         else:
-            ok, err = optimise_video_h264(input_path, output_path, profile)
+            ok, err = optimise_video_h264(input_path, output_path, profile, progress)
     elif ext in AUDIO_EXTS:
         kind = "audio"
         output_path = output_path.with_suffix(".mp3")
-        ok, err = optimise_audio_to_mp3(input_path, output_path)
+        ok, err = optimise_audio_to_mp3(input_path, output_path, progress)
     else:
         return {"ok": False, "reason": f"Unsupported extension: {ext}"}
 
@@ -167,6 +198,7 @@ def optimise_media(
                 pass
         return {"ok": False, "kind": kind, "reason": f"ffmpeg failed: {err[-400:]}"}
 
+    if progress:progress("Compression: validating file size & duration…")
     src_size = input_path.stat().st_size
     out_size = output_path.stat().st_size
     src_dur = get_format_duration_sec(input_path)

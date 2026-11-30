@@ -378,6 +378,29 @@ async function stageMedia(file, progress) {
             note:failed ? 'Compression failed' : kept ? 'Original kept: already smaller' : seconds === 0 ? 'Same duration as original' : ''
         };
     }
+    function languageLabel(code) { return (LANGUAGES.find(language => language.code === code) || {}).name || code; }
+    function jobWorkProgress(job, targets, completed, failed) {
+        const active=['queued','processing'].includes(job.status);
+        const running=active && job.status !== 'queued' ? (job.running_languages || {}) : {};
+        const runningCodes=Object.keys(running);
+        const waiting=targets.filter(code => !completed.includes(code) && !failed.includes(code) && !runningCodes.includes(code));
+        const names=codes => codes.map(code => escapeHtml(languageLabel(code))).join(', ');
+        const list=(label,codes) => !codes.length ? '' : ['Done','Waiting'].includes(label) ? `<details class="language-progress-line"><summary>${label} (${codes.length})</summary>${names(codes)}</details>` : `<div class="language-progress-line"><strong>${label} (${codes.length}):</strong> ${names(codes)}</div>`;
+        let html='';
+        if (job.job_type !== 'optimise') {
+            html+=`<div class="work-step"><strong>Translation · ${completed.length}/${targets.length} done</strong><progress max="${targets.length || 1}" value="${completed.length}" aria-label="Languages completed"></progress>`;
+            if (runningCodes.length) html+=`<div class="language-progress-line"><strong>Running (${runningCodes.length}):</strong>${runningCodes.map(code => `<div>${escapeHtml(languageLabel(code))} <span>— ${escapeHtml(running[code])}</span></div>`).join('')}</div>`;
+            else if(active && job.current_lang && ['translation_and_speech','retrying_failed'].includes(job.stage)) html+=list('In progress / scheduled',job.current_lang.split(',').filter(Boolean));
+            html+=list('Done',completed)+list('Needs retry',failed)+list('Waiting',waiting)+'</div>';
+        }
+        if (['optimise','combined'].includes(job.job_type)) {
+            const state=job.compression_status || (job.status==='completed' ? 'completed' : 'queued');
+            const percent=state==='completed' ? 100 : Math.max(0,Math.min(99,Number(job.compression_progress)||0));
+            const text=state==='completed' ? 'Done · 100%' : state==='failed' ? 'Needs retry' : state==='processing' ? (percent ? `${percent}% encoded` : 'Encoding / validating') : 'Waiting';
+            html+=`<div class="work-step"><strong>Compression · ${text}</strong><progress max="100" value="${percent}" aria-label="Compression encoded percentage"></progress></div>`;
+        }
+        return html;
+    }
     function renderJobs(jobs) {
         const container = document.getElementById('jobsList');
         if (!jobs.length) {
@@ -394,7 +417,7 @@ async function stageMedia(file, progress) {
             const status = ['processing','queued','completed','partial','failed'].includes(job.status) ? job.status : 'unknown';
             const date = job.created_at ? new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(job.created_at) ? job.created_at : job.created_at+'Z').toLocaleString() : '—';
             const displayName = (job.filename || '').replace(/^[a-f0-9]+_/, '');
-            const backend = job.compute_backend === 'gpu' ? 'GPU' : job.compute_backend === 'gpu_requested' ? 'GPU requested' : 'CPU';
+            const backend = job.status === 'queued' ? 'Waiting for compute' : job.compute_backend === 'gpu' ? 'GPU' : job.compute_backend === 'gpu_requested' ? 'GPU requested' : 'CPU';
             const compression = compressionValues(job);
             const stageNames={queued:'Waiting in queue',preprocessing:'Transcription & vocal separation',translation_and_speech:'Translation & speech generation',retrying_failed:'Retrying failed languages',compressing:'Compressing source file',completed:'All requested steps complete',partial:'Some requested steps need retry',failed:'Processing stopped'};
             const stage=stageNames[job.stage] || (active ? 'Processing' : stageNames[job.status] || '');
@@ -408,8 +431,8 @@ async function stageMedia(file, progress) {
                 const label = match ? `${language ? language.name : match[1] === 'en' ? 'English' : match[1]} · ${match[2].toUpperCase()}` : file.name.includes('_compressed.') ? `Compressed source · ${file.name.split('.').pop().toUpperCase()}` : file.name;
                 return `<a href="${escapeHtml(file.url)}" download title="${escapeHtml(file.name)}"><span>${escapeHtml(label)}</span><small>${Number(file.size_mb)} MB</small></a>`;
             }).join('');
-            const detail = `<dl class="job-detail"><div><dt>Full file name</dt><dd>${escapeHtml(displayName)}</dd></div><div><dt>Submitted</dt><dd>${escapeHtml(date)}</dd></div><div><dt>Job ID</dt><dd>${escapeHtml(job.id)}</dd></div><div><dt>Status and progress</dt><dd>${escapeHtml(progress || job.status)}</dd></div><div><dt>Completed languages</dt><dd>${escapeHtml(completed.join(', ') || 'None yet')}</dd></div><div><dt>Failed languages</dt><dd>${escapeHtml(failed.join(', ') || 'None')}</dd></div></dl>`;
-            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span><small>${escapeHtml(job.id)}</small></td><td>${optimise ? 'Compression only' : job.job_type === 'combined' ? 'Translation + compression' : 'Translation only'}${!optimise ? `<small>${targets.length} target languages</small>` : ''}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><small><strong>Stage:</strong> ${escapeHtml(stage)}</small><div class="progress-text">${escapeHtml(progress)}</div>${job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td class="compression-result"><strong>${escapeHtml(compression.reduction)}</strong>${compression.note && !compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td class="compression-result"><span class="duration-value">${escapeHtml(compression.duration)}</span>${compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${retryButton}${actions}${files.length > 1 ? '' : detailButton}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${`<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="7">${detail}<div class="files-grid">${links}</div></td></tr>`}`;
+            const detail = `<dl class="job-detail"><div><dt>Full file name</dt><dd>${escapeHtml(displayName)}</dd></div><div><dt>Submitted</dt><dd>${escapeHtml(date)}</dd></div><div><dt>Job ID</dt><dd>${escapeHtml(job.id)}</dd></div><div><dt>Status and progress</dt><dd>${escapeHtml(progress || job.status)}</dd></div><div><dt>Completed languages</dt><dd>${escapeHtml(completed.map(languageLabel).join(', ') || 'None yet')}</dd></div><div><dt>Failed languages</dt><dd>${escapeHtml(failed.map(languageLabel).join(', ') || 'None')}</dd></div></dl>`;
+            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span><small>${escapeHtml(job.id)}</small></td><td>${optimise ? 'Compression only' : job.job_type === 'combined' ? 'Translation + compression' : 'Translation only'}${!optimise ? `<small>${targets.length} target languages</small>` : ''}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><small><strong>Stage:</strong> ${escapeHtml(stage)}</small><div class="progress-text">${escapeHtml(progress)}</div>${jobWorkProgress(job,targets,completed,failed)}${!active && job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td class="compression-result"><strong>${escapeHtml(compression.reduction)}</strong>${compression.note && !compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td class="compression-result"><span class="duration-value">${escapeHtml(compression.duration)}</span>${compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${retryButton}${actions}${files.length > 1 ? '' : detailButton}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${`<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="7">${detail}<div class="files-grid">${links}</div></td></tr>`}`;
         }).join('')}</tbody></table></div>`;
     }
 

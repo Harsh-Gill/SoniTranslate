@@ -1012,7 +1012,7 @@ def _cps_for(lang: str) -> float:
 def compress_overlong_segments(
     segments: list[dict], target_lang: str, api_key: str,
     model_name: str = "x-ai/grok-4.3", max_speed: float = 1.5,
-    max_retries: int = 1, audio_durations: list[float] | None = None,
+    max_retries: int = 1, audio_durations: list[float] | None = None, safety_margin: float = .9,
 ) -> list[dict]:
     """One batched correction pass, preferably using actual natural speech duration.
 
@@ -1031,7 +1031,7 @@ def compress_overlong_segments(
         if text and seconds>0 and predicted>seconds*max_speed:
             items.append({"id":i,"text":text,"seconds":round(seconds,3),
                           "measured_speech_seconds":round(predicted,3),
-                          "target_characters":max(1,int(len(text)*seconds*max_speed*.9/predicted))})
+                          "target_characters":max(1,int(len(text)*seconds*max_speed*safety_margin/predicted))})
     print(f"    Correcting {len(items)}/{len(segments)} overlong lines in parallel batches (one pass).")
     changes=_parallel_llm_batches(items,target_lang,target_lang,api_key,model_name,correction=True)
     return [dict(s,text=changes[i]) if i in changes and len(changes[i])<len(s.get("text",""))
@@ -1703,6 +1703,7 @@ def translate_from_preprocessed(
     gemini_style: str = "",
     openrouter_api_key: str | None = None,
     openrouter_model: str = "x-ai/grok-4.3",
+    progress_callback=None,
 ) -> str:
     """
     Language-specific pipeline using cached preprocessed source data.
@@ -1710,6 +1711,8 @@ def translate_from_preprocessed(
     Steps: translate → TTS → assemble → mix → enforce duration → SRT.
     Creates and cleans up its own temp directory for per-language work files.
     """
+    report_progress = progress_callback or (lambda message: None)
+    report_progress("Translating text")
     input_file = preprocessed["input_file"]
     input_duration_ms = preprocessed["input_duration_ms"]
     audio_wav = preprocessed["audio_wav"]
@@ -1786,29 +1789,30 @@ def translate_from_preprocessed(
         else:
             tts_voice_map = None
 
+        report_progress("Generating speech")
         audio_files,tts_voice_map = _generate_with_voice_recovery(
             translated_segments,target_lang,tts_dir,voice,tts_voice_map,
             allow_fallback=(voice is None and voice_map is None),
         )
 
-        # Actual durations decide which lines need a single batched correction.
-        durations=[sf.info(path).duration for path in audio_files]
-        from subtitle_layout import allocate_speech_windows
-        translated_segments=allocate_speech_windows(translated_segments,durations)
+        # Measure each regeneration; leave all successful audio files untouched.
         if fit_api_key and src != target_lang:
-            corrected=compress_overlong_segments(translated_segments,target_lang,
-                fit_api_key,model_name=fit_model,max_speed=1.5,
-                audio_durations=durations)
-            changed=[i for i,(old,new) in enumerate(zip(translated_segments,corrected))
-                     if old.get("text")!=new.get("text")]
-            if changed:
-                replacements=generate_tts([corrected[i] for i in changed],target_lang,
-                    os.path.join(lang_work_dir,"corrected_tts"),voice=voice,
-                    voice_map=tts_voice_map,natural_rate=True)
-                for i,path in zip(changed,replacements):
-                    audio_files[i]=path
-            translated_segments=allocate_speech_windows(corrected,[sf.info(path).duration for path in audio_files])
+            from speech_fitting import regenerate_overlong
+            translated_segments, audio_files = regenerate_overlong(
+                translated_segments, audio_files, lambda path: sf.info(path).duration,
+                lambda cues, durations, attempt: compress_overlong_segments(
+                    cues, target_lang, fit_api_key, model_name=fit_model, max_speed=1.5,
+                    audio_durations=durations, safety_margin=(.9, .8, .7)[attempt]),
+                lambda cues, attempt: generate_tts(cues, target_lang,
+                    os.path.join(lang_work_dir, f"corrected_tts_{attempt}"), voice=voice,
+                    voice_map=tts_voice_map, natural_rate=True),
+                progress=report_progress,
+            )
+        else:
+            from subtitle_layout import allocate_speech_windows
+            translated_segments=allocate_speech_windows(translated_segments,[sf.info(p).duration for p in audio_files])
 
+        report_progress("Assembling audio & checking subtitles")
         # 5. Assemble on timeline
         assemble_audio(
             translated_segments, audio_files, translated_wav,
