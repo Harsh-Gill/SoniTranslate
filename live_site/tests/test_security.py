@@ -45,6 +45,9 @@ class SecurityTests(unittest.TestCase):
         result=public_job({'id':'a'*12,'hf_token':'secret','openrouter_api_key':'secret','error':'secret','progress':'ok'})
         self.assertNotIn('secret',json.dumps(result))
         self.assertNotIn('hf_token',result)
+        result=public_job({'id':'a'*12,'error':'private upstream body','language_errors':json.dumps({'th':'timing_overrun','bad':'secret','x<script>':'speech_unavailable'})})
+        self.assertIn('Thai:',result['error']);self.assertIn('1.5×',result['error'])
+        self.assertNotIn('secret',json.dumps(result));self.assertNotIn('upstream',json.dumps(result));self.assertNotIn('script',json.dumps(result))
     def test_routes(self):
         os.environ['SONITRANSLATE_SECRETS']=str(self.config)
         for name, values in [('translate_audio', {'preprocess_audio':lambda:None,'translate_from_preprocessed':lambda:None}),('batch_translate',{'ALL_LANGUAGES':['hi'],'DEFAULT_VOICES':{},'FEMALE_VOICES':{}}),('optimise',{'optimise_media':lambda:None,'VIDEO_EXTS':{'.mp4'},'AUDIO_EXTS':{'.mp3'}})]:
@@ -135,6 +138,21 @@ class SecurityTests(unittest.TestCase):
         with patch.object(m,'process_translation_job',return_value='failed'), patch.object(m,'optimise_media',side_effect=encode):
             m.process_job.__wrapped__(jobid)
         self.assertEqual(combined['status'],'partial')
+
+        # Retry only the failed language once, reusing the original preprocessing.
+        retry_job=dict(id=jobid,filename='source.mp4',job_type='translate',target_langs='th,hi',voice_mode='male',whisper_model='base',remove_vocals=0,original_volume=0,output_format='mp3',source_lang='en',max_speakers=1,hf_token=None)
+        calls={'th':0,'hi':0}
+        def translate(preprocessed, **options):
+            lang=options['target_lang'];calls[lang]+=1
+            if lang=='th' and calls[lang]==1:raise RuntimeError('Narration needs 1.57x speed, above maximum permitted speed 1.5x')
+        preprocessing=Mock(return_value=dict(segments=[dict(start=0,end=1,text='Safety')],work_dir=str(self.root/'work')))
+        with patch.object(m,'get_job',return_value=retry_job),patch.object(m,'update_job',side_effect=lambda j,**values:retry_job.update(values)),patch.object(m,'preprocess_audio',preprocessing),patch.object(m,'translate_from_preprocessed',side_effect=translate),patch.object(m,'gpu_configuration',return_value=None),patch.object(sys.modules['translate_audio'],'export_srt',lambda *args:None,create=True):
+            self.assertEqual(m.process_translation_job(jobid),'completed')
+        self.assertEqual(calls,{'th':2,'hi':1})
+        self.assertEqual(preprocessing.call_count,1)
+        self.assertEqual(retry_job['failed_langs'],'')
+        self.assertEqual(json.loads(retry_job['language_errors']),{})
+        m.LANGUAGE_POOL.shutdown(wait=True)
 
 
 if __name__=='__main__': unittest.main()

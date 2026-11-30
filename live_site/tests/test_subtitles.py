@@ -1,7 +1,7 @@
 import sys,unittest,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from subtitle_layout import split_captions,validate,compact,write_srt
+from subtitle_layout import split_captions,validate,compact,write_srt,allocate_speech_windows
 class SubtitleTests(unittest.TestCase):
     def test_oversized_single_asr_segment_is_split(self):
         source=[dict(start=73.53,end=108.99,text=('Ensure all crew understand cargo hazards and safety procedures. '*10).strip())]
@@ -17,6 +17,17 @@ class SubtitleTests(unittest.TestCase):
     def test_rejects_overlap_and_oversized_export(self):
         for cues in [[dict(start=0,end=8,text='long')],[dict(start=0,end=2,text='a'),dict(start=1,end=3,text='b')],[dict(start=0,end=1,text='a'*43)]]:
             with self.assertRaises(ValueError):validate(cues)
+    def test_measured_speech_borrows_only_within_parent_window(self):
+        captions=[dict(start=0,end=1,text='Thai phrase',caption_group=0,caption_window_start=0,caption_window_end=4),dict(start=1,end=4,text='Short phrase',caption_group=0,caption_window_start=0,caption_window_end=4)]
+        result=allocate_speech_windows(captions,[1.57,1.0])
+        self.assertGreater(result[0]['end']-result[0]['start'],1.57/1.5)
+        self.assertLessEqual(result[-1]['end'],4)
+        validate(result)
+        self.assertEqual([c['text'] for c in result],[c['text'] for c in captions])
+    def test_impossible_speech_still_requires_rephrase(self):
+        captions=[dict(start=0,end=1,text='Must retain safety detail',caption_group=0,caption_window_start=0,caption_window_end=1)]
+        self.assertEqual(allocate_speech_windows(captions,[3]),captions)
+
     def test_atomic_srt_roundtrip(self):
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)/'test.srt';cues=split_captions([dict(start=1,end=5,text='A short caption.')]);write_srt(cues,p)

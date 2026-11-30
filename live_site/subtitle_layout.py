@@ -70,7 +70,8 @@ def split_captions(segments):
         if not left or not right:raise ValueError('Cannot segment subtitle text')
         point=start+(end-start)*len(compact(left))/(len(compact(left))+len(compact(right)))
         split(segment,left,start,point);split(segment,right,point,end)
-    for segment in segments:
+    for group_id, original in enumerate(segments):
+        segment=dict(original,caption_group=group_id,caption_window_start=original["start"],caption_window_end=original["end"])
         text=' '.join(str(segment.get('text','')).split())
         if not text:continue
         start,end=float(segment['start']),float(segment['end'])
@@ -101,3 +102,43 @@ def write_srt(captions,path):
         return f'{h:02}:{m:02}:{s:02},{ms:03}'
     text='\n\n'.join(f"{i}\n{stamp(c['start'])} --> {stamp(c['end'])}\n{c['text']}" for i,c in enumerate(captions,1))+'\n'
     target=Path(path);temporary=target.with_name('.'+target.name+'.tmp');temporary.write_text(text,encoding='utf-8');temporary.replace(target)
+
+
+def allocate_speech_windows(captions, durations, max_speed=1.5):
+    """Redistribute time only inside the original narration window using measured speech.
+
+    Short caption estimates must not create artificial overruns when their
+    neighbouring captions have spare time. Impossible groups still need rephrasing.
+    """
+    if len(captions)!=len(durations):raise ValueError('Caption duration count mismatch')
+    output=[dict(c) for c in captions]
+    groups={}
+    for i,c in enumerate(captions):
+        groups.setdefault(c.get('caption_group',i),[]).append(i)
+    for indices in groups.values():
+        first=captions[indices[0]]
+        start=float(first.get('caption_window_start',first['start']))
+        end=float(first.get('caption_window_end',captions[indices[-1]]['end']))
+        gap=.05
+        room=end-start-gap*(len(indices)-1)
+        minimum=[max(.08,float(durations[i])/max_speed+.025) for i in indices]
+        if room<=0 or sum(minimum)>room or max(minimum)>6.95:continue
+        slots=minimum[:];remaining=min(room,6.95*len(indices))-sum(slots)
+        # Bounded water filling: measured duration decides the allocation.
+        for _ in range(len(indices)+1):
+            eligible=[k for k,x in enumerate(slots) if x<6.95-1e-9]
+            if remaining<1e-9 or not eligible:break
+            total=sum(float(durations[indices[k]]) for k in eligible) or len(eligible)
+            used=0
+            for k in eligible:
+                weight=float(durations[indices[k]])/total if total else 1/len(eligible)
+                extra=min(6.95-slots[k],remaining*weight)
+                slots[k]+=extra;used+=extra
+            remaining-=used
+        spare=max(0,room-sum(slots))/len(indices)
+        cursor=start
+        for k,i in enumerate(indices):
+            output[i]['start']=cursor
+            output[i]['end']=cursor+slots[k]
+            cursor+=slots[k]+gap+spare
+    return output

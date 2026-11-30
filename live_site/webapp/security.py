@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
 
-PUBLIC_FIELDS = frozenset('id filename source_lang target_langs voice_mode max_speakers whisper_model remove_vocals original_volume status progress current_lang completed_langs failed_langs output_format srt_filename translation_engine created_at started_at finished_at job_type output_files compute_backend gpu_lease_seconds gpu_estimated_cost compression_profile'.split())
+PUBLIC_FIELDS = frozenset('id filename source_lang target_langs voice_mode max_speakers whisper_model remove_vocals original_volume status progress current_lang completed_langs failed_langs output_format srt_filename translation_engine created_at started_at finished_at job_type output_files compute_backend gpu_lease_seconds gpu_estimated_cost compression_profile language_errors'.split())
 
 
 def public_job(job):
@@ -26,6 +26,20 @@ def public_job(job):
     result['error'] = 'Processing failed. Contact the administrator with the job ID.' if job.get('error') else None
     if 'Monthly GPU rental budget reached' in str(job.get('error', '')):
         result['error'] = 'Monthly GPU rental budget reached. Contact the administrator or try again next month.'
+    allowed_reasons={
+        'timing_overrun':'speech could not fit within the 1.5× speed and caption limits after recovery',
+        'subtitle_limits':'subtitle readability checks failed after recovery',
+        'speech_unavailable':'speech provider did not return valid audio after retries',
+        'provider_unavailable':'translation provider credentials, credit or availability need administrator attention',
+        'processing_error':'processing failed after recovery; the administrator has the detailed log'}
+    try:
+        errors=json.loads(job.get('language_errors') or '{}')
+        if not isinstance(errors,dict):errors={}
+    except (ValueError,TypeError):errors={}
+    result['language_errors']={str(lang):allowed_reasons[code] for lang,code in errors.items() if isinstance(lang,str) and re.fullmatch(r'[a-z]{2,3}',lang) and isinstance(code,str) and code in allowed_reasons}
+    if result['language_errors']:
+        labels={'th':'Thai','bn':'Bengali','si':'Sinhala','my':'Burmese'}
+        result['error']='; '.join(labels.get(lang,lang)+': '+reason for lang,reason in result['language_errors'].items())
     return result
 
 

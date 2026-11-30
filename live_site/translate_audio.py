@@ -1793,6 +1793,8 @@ def translate_from_preprocessed(
 
         # Actual durations decide which lines need a single batched correction.
         durations=[sf.info(path).duration for path in audio_files]
+        from subtitle_layout import allocate_speech_windows
+        translated_segments=allocate_speech_windows(translated_segments,durations)
         if fit_api_key and src != target_lang:
             corrected=compress_overlong_segments(translated_segments,target_lang,
                 fit_api_key,model_name=fit_model,max_speed=1.5,
@@ -1805,7 +1807,7 @@ def translate_from_preprocessed(
                     voice_map=tts_voice_map,natural_rate=True)
                 for i,path in zip(changed,replacements):
                     audio_files[i]=path
-            translated_segments=corrected
+            translated_segments=allocate_speech_windows(corrected,[sf.info(path).duration for path in audio_files])
 
         # 5. Assemble on timeline
         assemble_audio(

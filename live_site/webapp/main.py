@@ -136,7 +136,7 @@ def init_db():
         if "job_type" not in existing:
             conn.execute("ALTER TABLE jobs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'translate'")
 
-        for column, declaration in {"compute_backend":"TEXT NOT NULL DEFAULT 'cpu'", "gpu_lease_seconds":"REAL", "gpu_estimated_cost":"REAL", "compression_profile":"TEXT NOT NULL DEFAULT 'smallest'"}.items():
+        for column, declaration in {"compute_backend":"TEXT NOT NULL DEFAULT 'cpu'", "gpu_lease_seconds":"REAL", "gpu_estimated_cost":"REAL", "compression_profile":"TEXT NOT NULL DEFAULT 'smallest'", "language_errors":"TEXT NOT NULL DEFAULT '{}'"}.items():
             if column not in existing:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {declaration}")
 
@@ -341,6 +341,7 @@ def process_translation_job(job_id: str):
         stem = Path(job["filename"]).stem
         export_srt(preprocessed["segments"], str(job_output_dir / f"{stem}__en.srt"))
 
+        failure_reasons={}
         def run_language(lang):
             output_file = str(job_output_dir / f"{stem}__{lang}.{output_format}")
 
@@ -379,9 +380,15 @@ def process_translation_job(job_id: str):
                     gemini_model=gemini_model,
                 )
 
+                failure_reasons.pop(lang,None)
                 # MP3 is now mixed, duration-bounded and encoded once at 64 kbps mono.
                 return True
             except Exception as e:
+                message=str(e)
+                failure_reasons[lang] = ('provider_unavailable' if type(e).__name__=='TranslationProviderUnavailable' else
+                    'timing_overrun' if 'maximum permitted speed' in message or 'exceeds its window' in message or 'seven seconds' in message else
+                    'subtitle_limits' if 'Subtitle' in message or 'subtitle' in message else
+                    'speech_unavailable' if 'Speech generation failed' in message else 'processing_error')
                 print(f"  [JOB {job_id}] Failed {lang}: {e}")
                 return False
 
@@ -409,7 +416,17 @@ def process_translation_job(job_id: str):
                 schedule_next()
             completed=[lang for lang in target_langs if outcomes.get(lang) is True]
             failed=[lang for lang in target_langs if outcomes.get(lang) is False]
-            update_job(job_id,completed_langs=",".join(completed),failed_langs=",".join(failed))
+            update_job(job_id,completed_langs=",".join(completed),failed_langs=",".join(failed),language_errors=json.dumps(dict(failure_reasons)))
+
+        # Retry only failed, recoverable languages once, reusing preprocessing.
+        for lang in list(failed):
+            if failure_reasons.get(lang)=='provider_unavailable':continue
+            update_job(job_id,current_lang=lang,progress=f"Retrying {LANGUAGE_NAMES.get(lang,lang)} (1/1); completed languages are retained…")
+            future=_metric_submit(LANGUAGE_POOL,run_language,lang)
+            outcomes[lang]=future.result()
+            completed=[code for code in target_langs if outcomes.get(code) is True]
+            failed=[code for code in target_langs if outcomes.get(code) is False]
+            update_job(job_id,completed_langs=",".join(completed),failed_langs=",".join(failed),language_errors=json.dumps(dict(failure_reasons)))
 
         # Done
         status = "completed" if not failed else ("partial" if completed else "failed")
@@ -461,6 +478,7 @@ def process_job(job_id: str):
                 shutil.move(str(encoded), output_dir / (stem + "_compressed" + encoded.suffix))
                 compression_ok = True
                 summary = "Source compressed · " + ("original retained (already smaller)" if result.get("kept_original") else f"{result['savings_pct']}% smaller")
+                if result.get("duration_diff_sec") is not None:summary+=f" · Δdur {result['duration_diff_sec']:+.3f}s"
             else:
                 print(f"[JOB {job_id}] Compression failed: {result.get('reason', 'unknown')}")
     except Exception as error:
