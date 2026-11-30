@@ -85,3 +85,10 @@ At the user's explicit request, heavy preprocessing and video compression now re
 GPU encoding timestamp progress is published by the worker and shown in the compression progress bar. The worker logs its actual GPU/encoder and task. Job coordination, uploads, speech API requests, audio mixing/encoding and packaging still require ordinary CPU work; "GPU-only" means the heavy transcription/separation and video encoder, not an impossible zero-CPU process. Source-only uploads with no preprocessing requested do not rent a GPU unnecessarily.
 
 The five-video acceptance was interrupted to stop CPU compression as requested. Completed translations are preserved and only unfinished languages/compression are resumed under this release. Interrupted CPU time must be reported separately from resumed GPU processing. Focused acceptance: 18 GPU client/broker tests and three encoding-progress tests pass, including missing-GPU and invalid-profile rejection and proof that video cannot fall back to CPU. Full real GPU acceptance is recorded after recovery completes.
+
+
+## Additional speech recovery and narrow progress layout — 30 November 2026
+
+Last-attempt short-chunk speech recovery now applies to every language with at least four words, including Hindi. It retains every word and the chosen voice. Existing request timeouts, speech concurrency and GPU rental settings are unchanged. The user declined paid startup acceleration; it was never enabled and its proposed source/accounting changes were removed. The current per-rental setup, $20 monthly compute guard and finite warm reuse remain.
+
+The expanded table retains readable column widths with horizontal scrolling instead of squeezing into narrow panels. Running languages are not simultaneously shown as needing retry; active remaining recovery is labelled Recovery pending. Completed/waiting language names are expandable, both scroll positions survive polling, and the banner counts jobs rather than calling compression jobs translations. Browser observation confirmed fixed widths of 280/160/360/130/160/155/200px in a 529px panel.

@@ -356,7 +356,7 @@
         .jobs-table .file-title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; width:240px; max-width:240px; overflow-wrap:anywhere; font-weight:600; }
         .jobs-table small { display:block; color:var(--text2); margin-top:4px; font-size:11px; }
         .jobs-table .table-actions { display:flex; gap:6px; flex-wrap:wrap; min-width:170px; }
-        .work-step { margin-top:10px; padding-top:8px; border-top:1px solid var(--border); min-width:280px; max-width:360px; font-size:12px; }
+        .work-step { margin-top:10px; padding-top:8px; border-top:1px solid var(--border); min-width:0; max-width:100%; font-size:12px; }
         .work-step progress { display:block; width:100%; height:7px; margin:7px 0; accent-color:var(--accent); }
         .language-progress-line { margin:5px 0; line-height:1.5; overflow-wrap:anywhere; }
         .language-progress-line span { color:var(--text2); }
@@ -370,10 +370,17 @@
         .jobs-heading h2 { margin:0; }
         .table-help { color:var(--text2); font-size:13px; margin:12px 0 18px; }
         .jobs-table-wrap { max-height:65vh; overflow:auto; border:1px solid var(--border); border-radius:8px; }
-        .jobs-table { min-width:1060px; }
+        .jobs-table { table-layout:fixed; min-width:1445px; }
+        .jobs-table th:nth-child(1) { width:280px; }
+        .jobs-table th:nth-child(2) { width:160px; }
+        .jobs-table th:nth-child(3) { width:360px; }
+        .jobs-table th:nth-child(4) { width:130px; }
+        .jobs-table th:nth-child(5) { width:160px; }
+        .jobs-table th:nth-child(6) { width:155px; }
+        .jobs-table th:nth-child(7) { width:200px; }
         .jobs-table caption { text-align:left; padding:8px 12px; }
         .jobs-table th { position:sticky; top:0; z-index:1; color:var(--text); font-size:12px; text-transform:none; letter-spacing:0; border-bottom:2px solid var(--border); white-space:nowrap; }
-        .jobs-table .file-title { display:block; width:300px; max-width:300px; overflow:visible; -webkit-line-clamp:unset; }
+        .jobs-table .file-title { display:block; width:auto; max-width:100%; overflow:visible; -webkit-line-clamp:unset; }
         .jobs-table .progress-text { display:block; width:220px; max-width:220px; overflow:visible; }
         .jobs-table td:nth-child(6) { min-width:145px; }
         .duration-value { white-space:nowrap; }
@@ -385,15 +392,8 @@
         #jobsCard.table-expanded { position:fixed; inset:16px; z-index:1100; margin:0; display:flex; flex-direction:column; padding:24px; overflow:auto; }
         #jobsCard.table-expanded #jobsList { min-height:0; flex:1; }
         #jobsCard.table-expanded .jobs-table-wrap { max-height:100%; }
-        #jobsCard.table-expanded .jobs-table { table-layout:fixed; min-width:0; }
+        #jobsCard.table-expanded .jobs-table { min-width:1445px; }
         #jobsCard.table-expanded .jobs-table th { white-space:normal; }
-        #jobsCard.table-expanded .jobs-table th:nth-child(1) { width:24%; }
-        #jobsCard.table-expanded .jobs-table th:nth-child(2) { width:11%; }
-        #jobsCard.table-expanded .jobs-table th:nth-child(3) { width:15%; }
-        #jobsCard.table-expanded .jobs-table th:nth-child(4) { width:11%; }
-        #jobsCard.table-expanded .jobs-table th:nth-child(5) { width:13%; }
-        #jobsCard.table-expanded .jobs-table th:nth-child(6) { width:11%; }
-        #jobsCard.table-expanded .jobs-table th:nth-child(7) { width:15%; }
         #jobsCard.table-expanded .jobs-table td { overflow-wrap:anywhere; min-width:0; }
         #jobsCard.table-expanded .file-title,#jobsCard.table-expanded .progress-text { width:auto; max-width:none; }
         #jobsCard.table-expanded .table-actions { min-width:0; }

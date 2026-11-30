@@ -296,7 +296,11 @@ async function stageMedia(file, progress) {
                 currentOffset = Math.max(0, Math.ceil(totalJobs / PAGE_SIZE) - 1) * PAGE_SIZE;
                 return loadJobs();
             }
+            const oldTable = document.querySelector('.jobs-table-wrap');
+            const tableScroll = oldTable ? {left:oldTable.scrollLeft,top:oldTable.scrollTop} : {left:0,top:0};
             renderJobs(data.jobs);
+            const newTable = document.querySelector('.jobs-table-wrap');
+            if (newTable) {newTable.scrollLeft=tableScroll.left;newTable.scrollTop=tableScroll.top;}
             renderPagination();
 
             // Track active jobs for beforeunload warning + visible banner
@@ -307,8 +311,8 @@ async function stageMedia(file, progress) {
             if (hasActiveJobs) {
                 banner.style.display = 'block';
                 countEl.textContent = activeJobs.length === 1
-                    ? '1 translation in progress'
-                    : `${activeJobs.length} translations in progress`;
+                    ? '1 job in progress'
+                    : `${activeJobs.length} jobs in progress`;
             } else {
                 banner.style.display = 'none';
             }
@@ -383,20 +387,21 @@ async function stageMedia(file, progress) {
         const active=['queued','processing'].includes(job.status);
         const running=active && job.status !== 'queued' ? (job.running_languages || {}) : {};
         const runningCodes=Object.keys(running);
+        const retryPending=failed.filter(code => !runningCodes.includes(code));
         const waiting=targets.filter(code => !completed.includes(code) && !failed.includes(code) && !runningCodes.includes(code));
         const names=codes => codes.map(code => escapeHtml(languageLabel(code))).join(', ');
-        const list=(label,codes) => !codes.length ? '' : ['Done','Waiting'].includes(label) ? `<details class="language-progress-line"><summary>${label} (${codes.length})</summary>${names(codes)}</details>` : `<div class="language-progress-line"><strong>${label} (${codes.length}):</strong> ${names(codes)}</div>`;
+        const list=(label,codes) => !codes.length ? '' : ['Done','Waiting','Recovery pending'].includes(label) ? `<details class="language-progress-line"><summary>${label} (${codes.length})</summary>${names(codes)}</details>` : `<div class="language-progress-line"><strong>${label} (${codes.length}):</strong> ${names(codes)}</div>`;
         let html='';
         if (job.job_type !== 'optimise') {
             html+=`<div class="work-step"><strong>Translation · ${completed.length}/${targets.length} done</strong><progress max="${targets.length || 1}" value="${completed.length}" aria-label="Languages completed"></progress>`;
             if (runningCodes.length) html+=`<div class="language-progress-line"><strong>Running (${runningCodes.length}):</strong>${runningCodes.map(code => `<div>${escapeHtml(languageLabel(code))} <span>— ${escapeHtml(running[code])}</span></div>`).join('')}</div>`;
             else if(active && job.current_lang && ['translation_and_speech','retrying_failed'].includes(job.stage)) html+=list('In progress / scheduled',job.current_lang.split(',').filter(Boolean));
-            html+=list('Done',completed)+list('Needs retry',failed)+list('Waiting',waiting)+'</div>';
+            html+=list('Done',completed)+list(active ? 'Recovery pending' : 'Needs retry',retryPending)+list('Waiting',waiting)+'</div>';
         }
         if (['optimise','combined'].includes(job.job_type)) {
             const state=job.compression_status || (job.status==='completed' ? 'completed' : 'queued');
             const percent=state==='completed' ? 100 : Math.max(0,Math.min(99,Number(job.compression_progress)||0));
-            const text=state==='completed' ? 'Done · 100%' : state==='failed' ? 'Needs retry' : state==='processing' ? (percent ? `${percent}% encoded` : 'Encoding / validating') : 'Waiting';
+            const text=state==='completed' ? 'Done · 100%' : state==='failed' ? (active ? 'Waiting for retry' : 'Needs retry') : state==='processing' ? (percent ? `${percent}% encoded` : 'Encoding / validating') : 'Waiting';
             html+=`<div class="work-step"><strong>Compression · ${text}</strong><progress max="100" value="${percent}" aria-label="Compression encoded percentage"></progress></div>`;
         }
         return html;

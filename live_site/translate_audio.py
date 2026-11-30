@@ -1155,7 +1155,7 @@ def generate_tts(
             async with limit:
                 for attempt in range(3):
                     try:
-                        if target_lang in ("vi", "ru", "bn", "si") and attempt == 2 and len(text.split()) >= 4:
+                        if attempt == 2 and len(text.split()) >= 4:
                             print(f"    Retrying {target_lang} segment {index + 1} in shorter chunks")
                             await generate_short_chunks(text, selected_voice, index, combined_path)
                             input_audio = combined_path
