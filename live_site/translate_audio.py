@@ -1293,6 +1293,8 @@ def assemble_audio(
                 raise RuntimeError("Narration would extend beyond the video")
             if start_ms+len(tts_audio)>next_start_ms:
                 raise RuntimeError("Narration would overlap the next subtitle")
+            if seg.get("caption_bounded") and len(tts_audio)>7000:
+                raise RuntimeError("Generated caption exceeds seven seconds")
             # Subtitle timing follows the actual spoken audio; source is copied.
             seg["end"]=(start_ms+len(tts_audio))/1000
         elif tts_duration_ms > seg_duration_ms * 1.5 and seg_duration_ms > 200:
@@ -1469,14 +1471,15 @@ def export_srt(
     segments: list[dict],
     output_path: str,
 ):
-    """Export segments as an SRT subtitle file."""
-    with open(output_path, "w", encoding="utf-8") as f:
-        for i, seg in enumerate(segments, start=1):
-            start = _format_srt_time(seg.get("start", 0))
-            end = _format_srt_time(seg.get("end", 0))
-            text = seg.get("text", "").strip()
-            f.write(f"{i}\n{start} --> {end}\n{text}\n\n")
-    print(f"    SRT saved: {output_path}")
+    """Export readable captions, refusing invalid timing or paragraph-sized cues."""
+    from subtitle_layout import split_captions, validate, write_srt, wrap
+    if all(segment.get("caption_bounded") for segment in segments):
+        captions=[dict(segment,text="\n".join(wrap(segment.get("text", "")))) for segment in segments]
+        validate(captions)
+    else:
+        captions=split_captions(segments)
+    write_srt(captions,output_path)
+    print(f"    SRT saved: {output_path} ({len(captions)} readable cues)")
 
 
 # ─── Duration Enforcement ───────────────────────────────────────────────────
@@ -1760,6 +1763,11 @@ def translate_from_preprocessed(
                 segments, target_lang=target_lang, source_lang=src
             )
 
+        # Caption boundaries are independent of large ASR / translation windows.
+        # Each caption gets its own TTS audio; assembly follows its actual duration.
+        from subtitle_layout import split_captions
+        translated_segments=split_captions(translated_segments)
+
         # Print a preview of translation
         print("\n    ── Translation Preview ──")
         for orig, trans in zip(segments[:3], translated_segments[:3]):
@@ -1804,6 +1812,12 @@ def translate_from_preprocessed(
             translated_segments, audio_files, translated_wav,
             fit_max_speed=1.5,input_duration_ms=input_duration_ms,
         )
+
+        # Validate final spoken captions before publishing any deliverable.
+        from subtitle_layout import wrap, validate
+        for caption in translated_segments:
+            caption["text"]="\n".join(wrap(caption["text"]))
+        validate(translated_segments)
 
         # 6. Mix with background audio
         mix_source = bg_audio if remove_vocals else audio_wav

@@ -55,6 +55,11 @@ class AudioTests(unittest.TestCase):
         self.assertGreater(np.max(np.abs(data[int(.25 * rate):int(.5 * rate)])), .1)
         self.assertLess(np.max(np.abs(data[int(.8 * rate):int(1.1 * rate)])), 1e-5)
 
+    def test_caption_over_seven_seconds_is_rejected(self):
+        clip=self.tone('caption.wav',7.2)
+        with self.assertRaisesRegex(RuntimeError,'seven seconds'):
+            self.functions['assemble_audio']([dict(text='caption',start=0,end=8,caption_bounded=True)],[str(clip)],str(self.root/'bad.wav'),fit_max_speed=1.5,input_duration_ms=9000)
+
     def test_overrun_above_hard_cap_is_rejected(self):
         clip = self.tone("long.wav", 2)
         with self.assertRaisesRegex(RuntimeError, "above maximum permitted speed"):

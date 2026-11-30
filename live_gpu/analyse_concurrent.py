@@ -22,8 +22,12 @@ def cues(text):
         match=re.fullmatch(r'(\d+):(\d+):(\d+),(\d+) --> (\d+):(\d+):(\d+),(\d+)',lines[1])
         if not match:raise ValueError('Malformed subtitle time')
         n=list(map(int,match.groups()));start=(n[0]*3600+n[1]*60+n[2])*1000+n[3];end=(n[4]*3600+n[5]*60+n[6])*1000+n[7]
-        values.append((start,end,' '.join(lines[2:])))
+        values.append((start,end,'\n'.join(lines[2:])))
     return values
+
+
+def readable_cues(rows, duration_ms):
+    return bool(rows) and all(0<=a<b<=duration_ms and b-a<=7000 and 1<=len(t.splitlines())<=2 and all(len(line)<=42 for line in t.splitlines()) for a,b,t in rows) and all(rows[i][1]<=rows[i+1][0] for i in range(len(rows)-1))
 
 
 def analyse(root, application_root):
@@ -48,7 +52,7 @@ def analyse(root, application_root):
             for lang in filter(None,j['completed_langs'].split(',')):
                 matches=[n for n in z.namelist() if n.endswith('__'+lang+'.srt')];assert len(matches)==1
                 rows=cues(z.read(matches[0]).decode('utf-8-sig'))
-                ok=len(rows)==source_count and all(0<=a<b<=j['source_duration_ms'] for a,b,t in rows) and all(rows[i][0]<=rows[i+1][0] for i in range(len(rows)-1)) and all(target_script_valid(t,lang) for a,b,t in rows)
+                ok=readable_cues(rows,j['source_duration_ms']) and all(target_script_valid(t,lang) for a,b,t in rows)
                 subtitle.append({'language':lang,'cues':len(rows),'passed':ok})
         jobs.append({'part':j['part'],'job_id':j['id'],'status':j['status'],'completed_languages':len(list(filter(None,j['completed_langs'].split(',')))),'failed_languages':j['failed_langs'],
             'started_epoch':timestamp(j['started_at']),'finished_epoch':timestamp(j['finished_at']),'worker_wall_seconds':j['worker_wall_seconds'],
