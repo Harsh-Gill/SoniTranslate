@@ -123,6 +123,7 @@ async function stageMedia(file, progress) {
             const input = document.createElement('input'); input.type = 'file'; input.accept = '.srt';
             input.disabled = submitting;
             input.addEventListener('change', () => {
+                if (submitting) return;
                 const srt = input.files[0];
                 if (srt && /\.srt$/i.test(srt.name)) transcriptFiles.set(file, srt);
                 renderTranscriptRows();
@@ -148,7 +149,7 @@ async function stageMedia(file, progress) {
             if (/\.srt$/i.test(srt.name) && matches.length === 1 && duplicates.length === 1) transcriptFiles.set(matches[0], srt);
             else unmatched.push(srt.name);
         });
-        srtFileName.textContent = unmatched.length ? 'Not matched: ' + unmatched.join(', ') + '. Attach these using the corresponding video row above.' : 'SRT files matched to their videos below.';
+        srtFileName.textContent = unmatched.length ? 'Not matched: ' + unmatched.join(', ') + '. Attach these using the corresponding video row above.' : 'SRT files matched to their videos above.';
         renderTranscriptRows();
     }
     srtDropZone.addEventListener('click', e => { if (!e.target.closest('button') && e.target !== srtInput) srtInput.click(); });
