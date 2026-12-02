@@ -97,6 +97,7 @@ async function stageMedia(file, progress) {
 
     function showSelectedFiles() {
         fileName.textContent = uploadedFiles.map(file => `${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB)`).join('\n');
+        renderTranscriptRows();
     }
     function handleFiles(files) {
         if (submitting) return;
@@ -110,40 +111,53 @@ async function stageMedia(file, progress) {
     const srtDropZone = document.getElementById('srtDropZone');
     const srtInput = document.getElementById('srtInput');
     const srtFileName = document.getElementById('srtFileName');
-    let uploadedSrt = null;
-
-    srtDropZone.addEventListener('click', () => srtInput.click());
-    srtDropZone.addEventListener('dragover', (e) => { e.preventDefault(); srtDropZone.classList.add('dragover'); });
-    srtDropZone.addEventListener('dragleave', () => srtDropZone.classList.remove('dragover'));
-    srtDropZone.addEventListener('drop', (e) => {
-        e.preventDefault();
-        srtDropZone.classList.remove('dragover');
-        const f = e.dataTransfer.files[0];
-        if (f) handleSrtFile(f);
-    });
-    srtInput.addEventListener('change', () => {
-        if (srtInput.files.length) handleSrtFile(srtInput.files[0]);
-    });
-
-    function handleSrtFile(file) {
-        if (!file.name.toLowerCase().endsWith('.srt')) {
-            alert('Please select a .srt file');
-            return;
-        }
-        uploadedSrt = file;
-        srtFileName.textContent = `✅ ${file.name}`;
-        srtDropZone.style.borderColor = 'var(--green)';
-        srtDropZone.style.background = 'rgba(22,163,74,0.04)';
-        checkReady();
+    const transcriptFiles = new Map();
+    function renderTranscriptRows() {
+        const rows = document.getElementById('transcriptRows');
+        rows.replaceChildren();
+        uploadedFiles.forEach(file => {
+            const row = document.createElement('div');
+            row.style.cssText = 'padding:12px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere';
+            const title = document.createElement('strong'); title.textContent = file.name;
+            const label = document.createElement('label'); label.textContent = 'Attach source SRT for this video';
+            const input = document.createElement('input'); input.type = 'file'; input.accept = '.srt';
+            input.disabled = submitting;
+            input.addEventListener('change', () => {
+                const srt = input.files[0];
+                if (srt && /\.srt$/i.test(srt.name)) transcriptFiles.set(file, srt);
+                renderTranscriptRows();
+            });
+            label.append(input);
+            const status = document.createElement('div');
+            status.textContent = transcriptFiles.has(file) ? 'Source SRT: ' + transcriptFiles.get(file).name : 'Automatic transcription';
+            row.append(title, label, status);
+            if (transcriptFiles.has(file)) {
+                const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'btn btn-sm'; remove.textContent = 'Remove SRT'; remove.disabled = submitting;
+                remove.addEventListener('click', () => { transcriptFiles.delete(file); renderTranscriptRows(); }); row.append(remove);
+            }
+            rows.append(row);
+        });
     }
-
+    function matchSrtFiles(files) {
+        if (submitting) return;
+        const base = name => name.replace(/\.[^.]+$/, '').normalize('NFC').toLowerCase();
+        const unmatched = [];
+        Array.from(files).forEach(srt => {
+            const matches = uploadedFiles.filter(video => base(video.name) === base(srt.name));
+            const duplicates = Array.from(files).filter(other => base(other.name) === base(srt.name));
+            if (/\.srt$/i.test(srt.name) && matches.length === 1 && duplicates.length === 1) transcriptFiles.set(matches[0], srt);
+            else unmatched.push(srt.name);
+        });
+        srtFileName.textContent = unmatched.length ? 'Not matched: ' + unmatched.join(', ') + '. Attach these using the corresponding video row above.' : 'SRT files matched to their videos below.';
+        renderTranscriptRows();
+    }
+    srtDropZone.addEventListener('click', e => { if (!e.target.closest('button') && e.target !== srtInput) srtInput.click(); });
+    srtDropZone.addEventListener('dragover', e => e.preventDefault());
+    srtDropZone.addEventListener('drop', e => { e.preventDefault(); matchSrtFiles(e.dataTransfer.files); });
+    srtInput.addEventListener('change', () => matchSrtFiles(srtInput.files));
     function clearSrt() {
-        uploadedSrt = null;
-        srtInput.value = '';
-        srtFileName.textContent = '';
-        srtDropZone.style.borderColor = '';
-        srtDropZone.style.background = '';
-        checkReady();
+        if (submitting) return;
+        transcriptFiles.clear(); srtInput.value = ''; srtFileName.textContent = ''; renderTranscriptRows();
     }
 
     let submitting = false;
@@ -158,12 +172,12 @@ async function stageMedia(file, progress) {
         document.getElementById('translationDefaults').textContent = mode === 'optimise' ? `Compress media · ${profile}` : `${selectedLangs.size} languages · ${document.getElementById('outputFormat').value.toUpperCase()} audio + subtitles${mode === 'both' ? ` + compressed source (${profile})` : ''}`;
         const btn = document.getElementById('submitBtn');
         const hint = document.getElementById('submitHint');
-        const ready = uploadedFiles.length > 0 && mode && (mode === 'optimise' || selectedLangs.size > 0) && !(uploadedFiles.length > 1 && uploadedSrt);
+        const ready = uploadedFiles.length > 0 && mode && (mode === 'optimise' || selectedLangs.size > 0);
+        document.getElementById('videoTranscripts').hidden = mode === 'optimise';
         btn.disabled = submitting || !ready;
         btn.textContent = mode === 'both' ? 'Translate & compress' : mode === 'optimise' ? 'Compress media' : 'Translate';
         if (!mode) hint.textContent = 'Select Translate, Compress, or both';
         else if (!uploadedFiles.length) hint.textContent = 'Select one or more videos to continue';
-        else if (uploadedFiles.length > 1 && uploadedSrt) hint.textContent = 'Custom SRT requires a single video. Remove it for a batch.';
         else if (mode !== 'optimise' && selectedLangs.size === 0) hint.textContent = 'Select at least one language';
         else hint.textContent = `${uploadedFiles.length} video(s) selected · each gets a separate job`;
     }
@@ -188,7 +202,6 @@ async function stageMedia(file, progress) {
         const profile = document.getElementById('optProfile').value;
         const formData = new FormData();
 
-        if (uploadedSrt) formData.append('srt_file', uploadedSrt);
         formData.append('target_langs', Array.from(selectedLangs).join(','));
         formData.append('source_lang', document.getElementById('sourceLang').value);
         formData.append('voice_mode', document.getElementById('voiceMode').value);
@@ -212,6 +225,7 @@ async function stageMedia(file, progress) {
                 const uploadId = await stageMedia(file, percent => { btn.textContent = `Uploading ${index + 1}/${pending.length} · ${percent}%`; });
                 const data = new FormData();
                 settings.forEach(([key,value]) => data.append(key,value));
+                if (mode !== 'optimise' && transcriptFiles.has(file)) data.append('srt_file', transcriptFiles.get(file));
                 data.append('upload_id',uploadId);
                 data.append('workflow', mode === 'both' ? 'both' : 'translate');
                 data.append('compression_profile',profile);
@@ -222,6 +236,7 @@ async function stageMedia(file, progress) {
                     await fetch(`/api/uploads/${uploadId}`,{method:'DELETE'}).catch(() => {});
                     throw new Error(error.detail || 'Could not queue video');
                 }
+                transcriptFiles.delete(file);
                 accepted++;
                 uploadedFiles = pending.slice(accepted);
                 showSelectedFiles();
@@ -441,7 +456,7 @@ async function stageMedia(file, progress) {
                 return `<a href="${escapeHtml(file.url)}" download title="${escapeHtml(file.name)}"><span>${escapeHtml(label)}</span><small>${Number(file.size_mb)} MB</small></a>`;
             }).join('');
             const detail = `<dl class="job-detail"><div><dt>Full file name</dt><dd>${escapeHtml(displayName)}</dd></div><div><dt>Submitted</dt><dd>${escapeHtml(date)}</dd></div><div><dt>Job ID</dt><dd>${escapeHtml(job.id)}</dd></div><div><dt>Status and progress</dt><dd>${escapeHtml(progress || job.status)}</dd></div><div><dt>Completed languages</dt><dd>${escapeHtml(completed.map(languageLabel).join(', ') || 'None yet')}</dd></div><div><dt>Failed languages</dt><dd>${escapeHtml(failed.map(languageLabel).join(', ') || 'None')}</dd></div></dl>`;
-            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span><small>${escapeHtml(job.id)}</small></td><td>${optimise ? 'Compression only' : job.job_type === 'combined' ? 'Translation + compression' : 'Translation only'}${!optimise ? `<small>${targets.length} target languages</small>` : ''}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><small><strong>Stage:</strong> ${escapeHtml(stage)}</small><div class="progress-text">${escapeHtml(progress)}</div>${jobWorkProgress(job,targets,completed,failed)}${!active && job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td class="compression-result"><strong>${escapeHtml(compression.reduction)}</strong>${compression.note && !compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td class="compression-result"><span class="duration-value">${escapeHtml(compression.duration)}</span>${compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${retryButton}${actions}${files.length > 1 ? '' : detailButton}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${`<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="7">${detail}<div class="files-grid">${links}</div></td></tr>`}`;
+            return `<tr id="job-${job.id}"><td><span class="file-title">${escapeHtml(displayName)}</span></td><td>${optimise ? 'Compression only' : job.job_type === 'combined' ? 'Translation + compression' : 'Translation only'}${!optimise ? `<small>${targets.length} target languages</small>` : ''}<small>${backend}${optimise ? ` · ${job.compression_profile === 'fast' ? 'Fast' : 'Smallest file'}` : ''}</small></td><td><span class="status-badge status-${status}">${escapeHtml(job.status)}</span><small><strong>Stage:</strong> ${escapeHtml(stage)}</small><div class="progress-text">${escapeHtml(progress)}</div>${jobWorkProgress(job,targets,completed,failed)}${!active && job.error ? `<small style="color:var(--red)">${escapeHtml(job.error)}</small>` : ''}</td><td class="compression-result"><strong>${escapeHtml(compression.reduction)}</strong>${compression.note && !compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td class="compression-result"><span class="duration-value">${escapeHtml(compression.duration)}</span>${compression.note.includes('duration') ? `<small>${escapeHtml(compression.note)}</small>` : ''}</td><td>${escapeHtml(date)}</td><td><div class="table-actions">${retryButton}${actions}${files.length > 1 ? '' : detailButton}<button class="btn btn-sm btn-danger" data-action="deleteJob" data-job-id="${job.id}" aria-label="Delete ${escapeHtml(displayName)}">Delete</button></div></td></tr>${`<tr id="files-${job.id}" class="files-row" ${expandedJobs.has(job.id) ? '' : 'hidden'}><td colspan="7">${detail}<div class="files-grid">${links}</div></td></tr>`}`;
         }).join('')}</tbody></table></div>`;
     }
 

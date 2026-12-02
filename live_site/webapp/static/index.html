@@ -439,29 +439,20 @@
                 </div>
             </div>
 
+            <div id="videoTranscripts" class="form-group full">
+                <label>Source subtitles for each video (optional)</label>
+                <p class="hint">Use your supplied SRT text and timing instead of automatic transcription. Match the source language in Advanced settings. Subtitles are used for translation; they are not burned into compressed video.</p>
+                <div id="transcriptRows"></div>
+                <div id="srtDropZone" class="drop-zone" style="padding:12px;margin-top:10px">
+                    <input type="file" id="srtInput" accept=".srt" multiple>
+                    <span>Add SRT files · automatically match identical video/SRT names</span>
+                    <div id="srtFileName" role="status"></div>
+                    <button type="button" class="btn btn-sm" data-action="clearSrt">Remove all SRTs</button>
+                </div>
+            </div>
             <p class="defaults-note" id="translationDefaults">Translate into all 22 languages · MP3 audio + subtitles</p>
 <details class="advanced"><summary>Advanced settings</summary><div class="advanced-body">
             <div class="form-grid"><div class="form-group"><label for="optProfile">Compression profile</label><select id="optProfile"><option value="smallest" selected>Smallest file · GPU (default)</option><option value="fast">Faster encode · GPU</option></select></div></div>
-            <!-- Optional SRT upload -->
-            <div class="form-group full" style="margin-bottom: 16px;">
-                <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
-                    <span>📝 Upload English SRT</span>
-                    <span style="font-size: 11px; font-weight: 400; color: var(--text2); background: var(--surface2); border: 1px solid var(--border); border-radius: 4px; padding: 1px 7px;">optional</span>
-                </label>
-                <div class="drop-zone" id="srtDropZone" style="padding: 16px 24px;">
-                    <input type="file" id="srtInput" accept=".srt" />
-                    <div style="display: flex; align-items: center; gap: 10px; justify-content: center; flex-wrap: wrap;">
-                        <span style="font-size: 20px;">🗒️</span>
-                        <span style="font-size: 13px; color: var(--text2);">Drop <strong>.srt</strong> here to <strong>skip Whisper</strong> and use your own transcript</span>
-                    </div>
-                    <div class="filename" id="srtFileName"></div>
-                    <button type="button" class="btn btn-sm" data-action="clearSrt">Remove custom transcript</button>
-                </div>
-                <div style="font-size: 12px; color: var(--text2); margin-top: 4px;">
-                    ⚡ Skips transcription — saves time and uses your corrected English text. Diarization still runs for speaker detection.
-                </div>
-            </div>
-
             <!-- Target languages -->
             <div class="form-group full" style="margin-bottom: 16px;">
                 <label>Target Languages</label>

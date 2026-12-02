@@ -17,15 +17,24 @@ from starlette.responses import JSONResponse
 PUBLIC_FIELDS = frozenset('id filename source_lang target_langs voice_mode max_speakers whisper_model remove_vocals original_volume status progress current_lang completed_langs failed_langs output_format srt_filename translation_engine created_at started_at finished_at job_type output_files compute_backend gpu_lease_seconds gpu_estimated_cost compression_profile language_errors stage compression_status compression_summary retrying running_languages compression_progress'.split())
 
 
+def deliverable_name(filename, job_id):
+    name = Path(filename).name.removeprefix(str(job_id) + '_')
+    return re.sub(r'^(?:Backlog compression|GPU acceptance|Untried live test) \d{8} - ', '', name)
+
+
 def public_job(job):
     result = {k: v for k, v in job.items() if k in PUBLIC_FIELDS}
     if job.get('job_type') == 'optimise' and job.get('status') != 'completed':
         result['output_files'] = []
+    if 'filename' in result:
+        result['filename'] = deliverable_name(result['filename'], job.get('id', ''))
     if result.get('progress'):
         result['progress'] = re.sub(r'(?:AIza[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]+|hf_[A-Za-z0-9]+)', '[redacted]', str(result['progress']))
     result['error'] = 'Processing failed. Contact the administrator with the job ID.' if job.get('error') else None
     if 'Monthly GPU rental budget reached' in str(job.get('error', '')):
         result['error'] = 'Monthly GPU rental budget reached. Contact the administrator or try again next month.'
+    if job.get('error') == 'Server restarted while job was running':
+        result['error'] = 'Interrupted by a service restart. Retry failed only to resume unfinished work.'
     allowed_reasons={
         'timing_overrun':'speech could not fit within the 1.5× speed and caption limits after recovery',
         'subtitle_limits':'subtitle readability checks failed after recovery',

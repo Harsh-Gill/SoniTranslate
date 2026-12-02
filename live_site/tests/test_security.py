@@ -48,12 +48,33 @@ class SecurityTests(unittest.TestCase):
         result=public_job({'id':'a'*12,'error':'private upstream body','language_errors':json.dumps({'th':'timing_overrun','bad':'secret','x<script>':'speech_unavailable'})})
         self.assertIn('Thai:',result['error']);self.assertIn('1.5×',result['error'])
         self.assertNotIn('secret',json.dumps(result));self.assertNotIn('upstream',json.dumps(result));self.assertNotIn('script',json.dumps(result))
+    def test_download_names_preserve_user_underscores(self):
+        from security import deliverable_name
+        job = 'abcdef123456'
+        self.assertEqual(deliverable_name(job+'_Backlog compression 20261202 - crew_part_1__hi.srt',job), 'crew_part_1__hi.srt')
+        self.assertEqual(deliverable_name('crew_part_1.mp4',job),'crew_part_1.mp4')
+        self.assertEqual(public_job({'id':job,'filename':job+'_crew_part_1.mp4'})['filename'],'crew_part_1.mp4')
+
     def test_routes(self):
         os.environ['SONITRANSLATE_SECRETS']=str(self.config)
         for name, values in [('translate_audio', {'preprocess_audio':lambda:None,'translate_from_preprocessed':lambda:None}),('batch_translate',{'ALL_LANGUAGES':['hi'],'DEFAULT_VOICES':{},'FEMALE_VOICES':{}}),('optimise',{'optimise_media':lambda:None,'VIDEO_EXTS':{'.mp4'},'AUDIO_EXTS':{'.mp3'}})]:
             mod=types.ModuleType(name);mod.__dict__.update(values);sys.modules[name]=mod
         spec=importlib.util.spec_from_file_location('tested_main',BASE/'webapp/main.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
         m.DB_PATH=self.root/'jobs.db';m.OUTPUT_DIR=self.root/'outputs';m.OUTPUT_DIR.mkdir();m.init_db()
+        # Restart recovery preserves queued work and completed-language records.
+        from unittest.mock import Mock, patch
+        with m.get_db() as db:
+            for jid,status in [('queued-check','queued'),('active-check','processing')]:
+                db.execute("INSERT INTO jobs (id,filename,target_langs,status,created_at,completed_langs) VALUES (?,?,?,?,?,?)",(jid,'fixture.mp4','hi,fr',status,'2026-12-02','hi'))
+        m.init_db()
+        with patch.object(m,'JOB_POOL',Mock()) as queue:
+            m.resume_pending_jobs()
+            self.assertEqual(queue.submit.call_count,2)
+            self.assertIn(((m.process_job,'active-check',True),),[(call.args,) for call in queue.submit.call_args_list])
+        with m.get_db() as db:
+            row=dict(db.execute("SELECT * FROM jobs WHERE id='active-check'").fetchone())
+            self.assertEqual((row['status'],row['stage'],row['completed_langs']),('queued','queued','hi'))
+            db.execute("DELETE FROM jobs")
         jobid='a'*12;out=m.OUTPUT_DIR/jobid;out.mkdir();(out/'audio.mp3').write_bytes(b'test')
         m.get_job=lambda j:{'id':jobid,'filename':'file.mp4','hf_token':'hidden','openrouter_api_key':'hidden'} if j==jobid else None
         c=TestClient(m.app,base_url='https://aichatbot.marinepals.com')
@@ -81,6 +102,15 @@ class SecurityTests(unittest.TestCase):
                 reply=c.post('/api/jobs',files={'file':(f'course-{index}.mp4',b'fixture','video/mp4')},headers={'Origin':'https://aichatbot.marinepals.com'})
                 self.assertEqual(reply.status_code,200)
             self.assertEqual(queue.submit.call_count,2)
+        # Each video stores only its own supplied source SRT.
+        with patch.object(m,'JOB_POOL',Mock()):
+            for index in range(2):
+                cue=f'1\n00:00:00,000 --> 00:00:01,000\nTranscript {index}\n'.encode()
+                reply=c.post('/api/jobs',files={'file':(f'paired-{index}.mp4',b'fixture','video/mp4'),'srt_file':(f'paired-{index}.srt',cue,'text/plain')},headers={'Origin':'https://aichatbot.marinepals.com'})
+                self.assertEqual(reply.status_code,200)
+                with m.get_db() as db: paired=dict(db.execute('SELECT * FROM jobs WHERE id=?',(reply.json()['job_id'],)).fetchone())
+                self.assertEqual((m.UPLOAD_DIR/paired['srt_filename']).read_bytes(),cue)
+        with m.get_db() as db: db.execute("DELETE FROM jobs WHERE filename LIKE '%paired-%'")
         with m.get_db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE status='queued'").fetchone()[0],3)
             for index in range(17):

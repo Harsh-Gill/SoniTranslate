@@ -15,7 +15,7 @@ import json
 import re
 from urllib.parse import quote
 from starlette.background import BackgroundTask
-from security import SessionSecurity, public_job
+from security import SessionSecurity, public_job, deliverable_name
 import sys
 import time
 import uuid
@@ -145,19 +145,18 @@ def init_db():
         conn.execute("UPDATE jobs SET compression_status=CASE WHEN status='completed' THEN 'completed' WHEN status IN ('queued','processing') THEN 'queued' ELSE 'failed' END,compression_summary=CASE WHEN status='completed' THEN progress ELSE '' END WHERE job_type='optimise' AND compression_status='not_requested'")
         conn.execute("UPDATE jobs SET stage=status WHERE status IN ('completed','partial','failed')")
 
-        # Recover stale jobs: mark any processing/queued jobs as failed on startup
-        stale = conn.execute(
-            "SELECT id FROM jobs WHERE status IN ('processing', 'queued')"
-        ).fetchall()
-        if stale:
-            conn.execute(
-                "UPDATE jobs SET status = 'failed', "
-                "error = 'Server restarted while job was running', "
-                "finished_at = ? "
-                "WHERE status IN ('processing', 'queued')",
-                (datetime.now().isoformat(),),
-            )
-            print(f"  [STARTUP] Marked {len(stale)} stale job(s) as failed")
+        # Queued jobs survive restarts. Interrupted work is resumed from its
+        # completed-language/cache records, never discarded as a startup error.
+        conn.execute("UPDATE jobs SET status='queued',stage='queued',retrying=1,"
+                     "running_languages='{}',error=NULL,finished_at=NULL,"
+                     "progress='Resuming after service restart' WHERE status='processing'")
+
+
+def resume_pending_jobs():
+    with get_db() as conn:
+        pending = conn.execute("SELECT id,retrying FROM jobs WHERE status='queued' ORDER BY created_at").fetchall()
+    for row in pending:
+        JOB_POOL.submit(process_job, row['id'], bool(row['retrying']))
 
 
 @contextmanager
@@ -291,9 +290,7 @@ def process_translation_job(job_id: str, retry_only: bool = False):
 
     upload_path = UPLOAD_DIR / job["filename"]
     target_langs = job["target_langs"].split(",")
-    work_langs = [code for code in job.get("failed_langs", "").split(",") if code] if retry_only else target_langs
-    if retry_only and not work_langs:
-        work_langs=[code for code in target_langs if code not in job.get("completed_langs", "").split(",")]
+    work_langs = [code for code in target_langs if code not in job.get('completed_langs', '').split(',')] if retry_only else target_langs
     if not work_langs:return "completed"
     voice_mode = job["voice_mode"]
     whisper_model = job["whisper_model"]
@@ -489,6 +486,11 @@ def process_translation_job(job_id: str, retry_only: bool = False):
 def process_job(job_id: str,retry_only: bool=False):
     try:
         return _process_job(job_id,retry_only)
+    except Exception as error:
+        # ThreadPool futures otherwise swallow unexpected errors and leave a
+        # customer row permanently queued/processing.
+        print(f"[JOB {job_id}] Worker stopped: {type(error).__name__}: {error}")
+        update_job(job_id,status='failed',stage='failed',error='Unexpected worker failure',finished_at=datetime.now().isoformat())
     finally:
         update_job(job_id,retrying=0,running_languages="{}")
 
@@ -549,6 +551,7 @@ app.middleware("http")(SECURITY.middleware)
 @app.on_event("startup")
 def startup():
     init_db()
+    resume_pending_jobs()
 
 
 # ─── Auth Endpoints ─────────────────────────────────────────────────────────
@@ -840,7 +843,7 @@ async def list_jobs(
             for f in sorted(job_output_dir.iterdir()):
                 if f.is_file() and not f.name.startswith("."):
                     output_files.append({
-                        "name": f.name,
+                        "name": deliverable_name(f.name, job["id"]),
                         "size_mb": round(f.stat().st_size / (1024 * 1024), 2),
                         "url": f"/outputs/{job['id']}/{quote(f.name, safe='')}",
                     })
@@ -863,7 +866,7 @@ async def job_status(job_id: str, _auth=Depends(require_auth)):
         for f in sorted(job_output_dir.iterdir()):
             if f.is_file() and not f.name.startswith("."):
                 output_files.append({
-                    "name": f.name,
+                    "name": deliverable_name(f.name, job["id"]),
                     "size_mb": round(f.stat().st_size / (1024 * 1024), 2),
                     "url": f"/outputs/{job_id}/{quote(f.name, safe='')}",
                 })
@@ -894,14 +897,14 @@ async def download_all(job_id: str, _auth=Depends(require_auth)):
         raise HTTPException(404, "No output files found")
 
     # Create zip in a temp file
-    stem = Path(job["filename"]).stem.split("_", 1)[-1] if "_" in job["filename"] else Path(job["filename"]).stem
-    zip_name = f"{stem}_translations.zip"
+    stem = Path(deliverable_name(job["filename"], job_id)).stem
+    zip_name = f"{stem}_{'compressed' if job.get('job_type') == 'optimise' else 'translations'}.zip"
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
     tmp.close()
 
     with zipfile.ZipFile(tmp.name, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in files:
-            zf.write(f, f.name)
+            zf.write(f, deliverable_name(f.name, job_id))
 
     return FileResponse(
         tmp.name,
@@ -978,7 +981,7 @@ async def protected_output(job_id: str, filename: str, _auth=Depends(require_aut
     path = (root / filename).resolve()
     if path.parent != root or not path.is_file() or path.name.startswith(".") or path.is_symlink():
         raise HTTPException(404, "File not found")
-    return FileResponse(path, filename=path.name, media_type="application/octet-stream")
+    return FileResponse(path, filename=deliverable_name(path.name, job_id), media_type="application/octet-stream")
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
 
