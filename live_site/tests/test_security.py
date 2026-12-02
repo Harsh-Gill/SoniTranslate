@@ -53,6 +53,7 @@ class SecurityTests(unittest.TestCase):
         job = 'abcdef123456'
         self.assertEqual(deliverable_name(job+'_Backlog compression 20261202 - crew_part_1__hi.srt',job), 'crew_part_1__hi.srt')
         self.assertEqual(deliverable_name('crew_part_1.mp4',job),'crew_part_1.mp4')
+        self.assertEqual(deliverable_name('abc_course.mp4',job),'abc_course.mp4')
         self.assertEqual(public_job({'id':job,'filename':job+'_crew_part_1.mp4'})['filename'],'crew_part_1.mp4')
 
     def test_routes(self):
