@@ -33,7 +33,7 @@ def translate(data,**kw):
     with open(root/'calls.jsonl','a') as log:log.write(json.dumps([output.parent.name,lang])+'\n')
     output.write_bytes(b'completed-audio')
     output.with_suffix('.srt').write_text('completed-subtitles')
-def export(segments,path):Path(path).write_text('source-subtitles')
+def export(segments,path,**kwargs):Path(path).write_text('source-subtitles')
 for name,fields in [('translate_audio',dict(preprocess_audio=prep,translate_from_preprocessed=translate,export_srt=export)),('batch_translate',dict(ALL_LANGUAGES=['hi','fr','de'],DEFAULT_VOICES={},FEMALE_VOICES={})),('optimise',dict(optimise_media=lambda *a,**k: (_ for _ in ()).throw(AssertionError('Completed compression must not run again')),VIDEO_EXTS={'.mp4'},AUDIO_EXTS={'.mp3'}))]:
     module=types.ModuleType(name);module.__dict__.update(fields);sys.modules[name]=module
 spec=importlib.util.spec_from_file_location('recovery_main',base/'webapp/main.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)

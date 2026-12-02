@@ -327,7 +327,7 @@ def process_translation_job(job_id: str, retry_only: bool = False):
         from translate_audio import export_srt
         stem = Path(job["filename"]).stem
         if not retry_only or not (job_output_dir / f"{stem}__en.srt").exists():
-            export_srt(preprocessed["segments"], str(job_output_dir / f"{stem}__en.srt"))
+            export_srt(preprocessed["segments"], str(job_output_dir / f"{stem}__en.srt"),duration_ms=preprocessed.get("input_duration_ms"))
 
         failure_reasons={}
         running_languages={}

@@ -28,6 +28,21 @@ class SubtitleTests(unittest.TestCase):
         captions=[dict(start=0,end=1,text='Must retain safety detail',caption_group=0,caption_window_start=0,caption_window_end=1)]
         self.assertEqual(allocate_speech_windows(captions,[3]),captions)
 
+    def test_source_srt_clamps_asr_edge_without_dropping_text(self):
+        import ast
+        root=Path(__file__).resolve().parents[1]
+        tree=ast.parse((root/'translate_audio.py').read_text())
+        fn=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='export_srt')
+        fn.decorator_list=[]
+        namespace={};exec(compile(ast.Module(body=[fn],type_ignores=[]),'source-export','exec'),namespace)
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'source.srt'
+            namespace['export_srt']([dict(start=22.405,end=25.85,text='Keep this complete final safety instruction.')],str(path),duration_ms=25821)
+            self.assertIn('00:00:25,821',path.read_text())
+            self.assertIn('safety instruction.',' '.join(path.read_text().split()))
+            with self.assertRaisesRegex(ValueError,'outside the video'):
+                namespace['export_srt']([dict(start=26,end=27,text='Do not silently drop this')],str(path),duration_ms=25821)
+
     def test_atomic_srt_roundtrip(self):
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)/'test.srt';cues=split_captions([dict(start=1,end=5,text='A short caption.')]);write_srt(cues,p)

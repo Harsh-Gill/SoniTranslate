@@ -187,7 +187,7 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(json.loads(retry_job['running_languages'])[lang],'Generating speech')
             if lang=='th' and calls[lang]==1:raise RuntimeError('Narration needs 1.57x speed, above maximum permitted speed 1.5x')
         preprocessing=Mock(return_value=dict(segments=[dict(start=0,end=1,text='Safety')],work_dir=str(self.root/'work')))
-        with patch.object(m,'get_job',return_value=retry_job),patch.object(m,'update_job',side_effect=lambda j,**values:retry_job.update(values)),patch.object(m,'preprocess_audio',preprocessing),patch.object(m,'translate_from_preprocessed',side_effect=translate),patch.object(m,'gpu_configuration',return_value=None),patch.object(sys.modules['translate_audio'],'export_srt',lambda *args:None,create=True):
+        with patch.object(m,'get_job',return_value=retry_job),patch.object(m,'update_job',side_effect=lambda j,**values:retry_job.update(values)),patch.object(m,'preprocess_audio',preprocessing),patch.object(m,'translate_from_preprocessed',side_effect=translate),patch.object(m,'gpu_configuration',return_value=None),patch.object(sys.modules['translate_audio'],'export_srt',lambda *args,**kwargs:None,create=True):
             self.assertEqual(m.process_translation_job(jobid),'completed')
         self.assertEqual(calls,{'th':2,'hi':1})
         self.assertEqual(json.loads(retry_job['running_languages']),{})

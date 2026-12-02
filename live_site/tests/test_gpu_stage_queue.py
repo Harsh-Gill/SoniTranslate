@@ -31,7 +31,7 @@ class StageQueueTests(unittest.TestCase):
             if not self.allow.wait(5):raise RuntimeError('Fixture was not released')
             self.assertTrue(Path(data['audio_wav']).exists())
             self.translations.append((jid,options['target_lang']));output.write_bytes(b'finished-audio');output.with_suffix('.srt').write_text('finished-subtitles')
-        for name,fields in [('translate_audio',dict(preprocess_audio=prepare,translate_from_preprocessed=translate,export_srt=lambda segments,path:Path(path).write_text('source subtitles'))),('batch_translate',dict(ALL_LANGUAGES=['hi','fr'],DEFAULT_VOICES={},FEMALE_VOICES={})),('optimise',dict(optimise_media=encode,VIDEO_EXTS={'.mp4'},AUDIO_EXTS={'.mp3'}))]:
+        for name,fields in [('translate_audio',dict(preprocess_audio=prepare,translate_from_preprocessed=translate,export_srt=lambda segments,path,**kwargs:Path(path).write_text('source subtitles'))),('batch_translate',dict(ALL_LANGUAGES=['hi','fr'],DEFAULT_VOICES={},FEMALE_VOICES={})),('optimise',dict(optimise_media=encode,VIDEO_EXTS={'.mp4'},AUDIO_EXTS={'.mp3'}))]:
             module=types.ModuleType(name);module.__dict__.update(fields);sys.modules[name]=module
         spec=importlib.util.spec_from_file_location('stage_queue_main',BASE/'webapp/main.py');self.m=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.m);self.m.init_db()
     def tearDown(self):

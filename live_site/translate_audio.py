@@ -1470,8 +1470,20 @@ def _format_srt_time(seconds: float) -> str:
 def export_srt(
     segments: list[dict],
     output_path: str,
+    duration_ms: int | None = None,
 ):
-    """Export readable captions, refusing invalid timing or paragraph-sized cues."""
+    """Export readable captions, bounded to the source video when supplied."""
+    if duration_ms is not None:
+        if duration_ms <= 0:
+            raise ValueError("Invalid source video duration")
+        bounded=[]
+        for segment in segments:
+            start=max(0.0,float(segment["start"]))
+            end=min(float(segment["end"]),duration_ms/1000)
+            if end <= start:
+                raise ValueError("Source subtitle is outside the video duration")
+            bounded.append(dict(segment,start=start,end=end))
+        segments=bounded
     from subtitle_layout import split_captions, validate, write_srt, wrap
     if all(segment.get("caption_bounded") for segment in segments):
         captions=[dict(segment,text="\n".join(wrap(segment.get("text", "")))) for segment in segments]
@@ -1857,7 +1869,7 @@ def translate_from_preprocessed(
         srt_base = str(Path(output_file).with_suffix(""))
         export_srt(translated_segments, f"{srt_base}.srt")
         if not skip_original_srt:
-            export_srt(preprocessed["segments"], f"{srt_base}_original.srt")
+            export_srt(preprocessed["segments"], f"{srt_base}_original.srt",duration_ms=input_duration_ms)
 
         print("\n" + "=" * 60)
         print(f"  Done! Translated audio saved to: {output_file}")
