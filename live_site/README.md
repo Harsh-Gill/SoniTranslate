@@ -112,3 +112,13 @@ Forced-interruption regression: a real child process ran the production startup,
 ## Seven-video live acceptance — 2 December 2026
 
 Seven fresh uploads completed translation into all 22 languages and smallest GPU compression in 1h49m29s including uploads and queue time. Mean processing was 28m26s; mean initial queue wait was 39m31s. All 154 audio/SRT pairs and seven compressed videos passed duration, subtitle and decode checks. One Romanian initial attempt recovered automatically; 42 other completed files stayed byte-identical. No restart or OOM kill occurred, and GPU rentals shut down automatically. See [the measured scope and limitations](../live_gpu/SEVEN_VIDEO_LIVE_2026-12-02.md), including current storage capacity.
+
+## Shared GPU stage queue — 2 December 2026
+
+Uploads now enter one serial GPU-stage lane. Each video completes source preprocessing and atomic source compression together, then hands its cached source to the separate two-worker translation lane. The GPU immediately advances to the next uploaded video even while earlier translations/speech are running. This removes the dependency that held queued GPU work behind complete 22-language jobs and avoids renting again merely to compress the same source afterward. Source compression is independent of translated audio, so moving it earlier preserves the requested output.
+
+Prepared sources, compression outcomes and the waiting-for-translation stage persist in SQLite/cache for startup recovery. Translation consumes the staged source and does not repeat completed compression or rent outside the GPU lane. Cached failed-language retries bypass the GPU; failed compression retries only compression, and preprocessing failure preserves any successful compression. Audio-only compression remains ordinary audio encoding; video compression/preprocessing keep mandatory GPU behavior.
+
+The UI distinguishes GPU steps completed / waiting for translation. Overall processing time uses the first persisted start timestamp, and GPU queue timing is recorded as a separate metric stage. The broker's one-active-GPU limit, warm idle expiry, 25-minute hard rental lifetime, assignment cutoff and $20 monthly compute guard are unchanged. A long batch can roll onto another rental at its lifetime limit; this does not create a permanently running GPU.
+
+Focused checks cover four real-executor scheduler cases, six security/route cases, and killed-process recovery with prepared jobs waiting for translation. Provider operations in these tests are deterministic fixtures. JavaScript syntax and Python compilation pass. Live acceptance is recorded after deployment; the older seven-course timing remains the baseline, not a measurement of this new scheduler.

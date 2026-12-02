@@ -26,6 +26,7 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
+GPU_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu-stage")
 JOB_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="media-job")
 LANGUAGE_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="translation-language")
 from datetime import datetime
@@ -51,7 +52,7 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 # Add parent dir to path so we can import translate_audio
 sys.path.insert(0, str(PARENT_DIR))
 from gpu_client import configuration as gpu_configuration
-from job_metrics import trace_job as _trace_job, submit_traced as _metric_submit
+from job_metrics import trace_job as _trace_job, submit_traced as _metric_submit, trace_job_stage as _trace_job_stage
 
 from translate_audio import preprocess_audio, translate_from_preprocessed
 from batch_translate import ALL_LANGUAGES, DEFAULT_VOICES, FEMALE_VOICES
@@ -137,7 +138,7 @@ def init_db():
         if "job_type" not in existing:
             conn.execute("ALTER TABLE jobs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'translate'")
 
-        for column, declaration in {"compute_backend":"TEXT NOT NULL DEFAULT 'cpu'", "gpu_lease_seconds":"REAL", "gpu_estimated_cost":"REAL", "compression_profile":"TEXT NOT NULL DEFAULT 'smallest'", "language_errors":"TEXT NOT NULL DEFAULT '{}'", "stage":"TEXT NOT NULL DEFAULT 'queued'", "compression_status":"TEXT NOT NULL DEFAULT 'not_requested'", "compression_summary":"TEXT NOT NULL DEFAULT ''", "retrying":"INTEGER NOT NULL DEFAULT 0", "running_languages":"TEXT NOT NULL DEFAULT '{}'", "compression_progress":"INTEGER NOT NULL DEFAULT 0"}.items():
+        for column, declaration in {"compute_backend":"TEXT NOT NULL DEFAULT 'cpu'", "gpu_lease_seconds":"REAL", "gpu_estimated_cost":"REAL", "compression_profile":"TEXT NOT NULL DEFAULT 'smallest'", "language_errors":"TEXT NOT NULL DEFAULT '{}'", "stage":"TEXT NOT NULL DEFAULT 'queued'", "compression_status":"TEXT NOT NULL DEFAULT 'not_requested'", "compression_summary":"TEXT NOT NULL DEFAULT ''", "retrying":"INTEGER NOT NULL DEFAULT 0", "running_languages":"TEXT NOT NULL DEFAULT '{}'", "compression_progress":"INTEGER NOT NULL DEFAULT 0", "preprocessing_status":"TEXT NOT NULL DEFAULT 'not_requested'"}.items():
             if column not in existing:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {declaration}")
 
@@ -156,7 +157,7 @@ def resume_pending_jobs():
     with get_db() as conn:
         pending = conn.execute("SELECT id,retrying FROM jobs WHERE status='queued' ORDER BY created_at").fetchall()
     for row in pending:
-        JOB_POOL.submit(process_job, row['id'], bool(row['retrying']))
+        enqueue_job(row['id'], bool(row['retrying']))
 
 
 @contextmanager
@@ -285,8 +286,8 @@ def process_translation_job(job_id: str, retry_only: bool = False):
         process_optimise_job(job_id)
         return
 
-    update_job(job_id, status="processing", started_at=datetime.now().isoformat(),
-               compute_backend="gpu_requested" if gpu_configuration() else "cpu")
+    update_job(job_id, status="processing", started_at=job.get("started_at") or datetime.now().isoformat(),
+               compute_backend="gpu" if job.get("compute_backend")=="gpu" else "gpu_requested" if gpu_configuration() else "cpu")
 
     upload_path = UPLOAD_DIR / job["filename"]
     target_langs = job["target_langs"].split(",")
@@ -311,49 +312,16 @@ def process_translation_job(job_id: str, retry_only: bool = False):
     failed = []
 
     try:
-        max_speakers = job["max_speakers"] or 1
-        hf_token = job["hf_token"] or SECURITY.config.get("hf_token") or None
-
-        # If user picked a fixed Male/Female voice, force single-speaker mode
-        # so we skip expensive diarization and never produce multi-voice output.
-        if voice_mode in ("male", "female"):
-            max_speakers = 1
-
-        # Preprocess once
-        srt_path = None
-        if job.get("srt_filename"):
-            srt_path = str(UPLOAD_DIR / job["srt_filename"])
-            update_job(job_id, progress="Preprocessing audio (using uploaded SRT, separate vocals, diarize)...")
-        else:
-            update_job(job_id, progress="Preprocessing audio (transcribe, separate vocals)...")
-
-        cached = load_preprocessed(DATA_DIR,job_id) if retry_only else None
-        preprocessed = cached or preprocess_audio(
-            input_file=str(upload_path),
-            source_lang=job["source_lang"] or None,
-            whisper_model=whisper_model,
-            min_speakers=1,
-            max_speakers=max_speakers,
-            hf_token=hf_token,
-            remove_vocals=(remove_vocals and original_volume > 0),
-            srt_file=srt_path,
-            detect_genders=(voice_mode == "mixed"),
-            progress_callback=lambda message: update_job(job_id, progress=message),
-        )
+        preprocessed = load_preprocessed(DATA_DIR,job_id)
+        if preprocessed is None:
+            if job.get('preprocessing_status') == 'completed':
+                raise RuntimeError('Prepared source is unavailable; retry unfinished work')
+            preprocessed = prepare_source(job)
     except Exception as e:
-        update_job(
-            job_id,
-            status="processing" if job.get("job_type") == "combined" else "failed",
-            error=f"Preprocessing failed: {e}",
-            finished_at=datetime.now().isoformat(),
-        )
+        update_job(job_id,status="processing" if job.get("job_type") == "combined" else "failed",
+                   error=f"Preprocessing failed: {e}",finished_at=datetime.now().isoformat())
         return "failed"
 
-    preprocessed=save_preprocessed(DATA_DIR,job_id,preprocessed)
-    info = preprocessed.get("gpu_metrics") or {}
-    lease = info.get("lease") or {}
-    update_job(job_id, compute_backend=preprocessed.get("compute_backend", "cpu"),
-        gpu_lease_seconds=lease.get("lease_seconds_observed"), gpu_estimated_cost=lease.get("estimated_compute_usd"))
     try:
         # Export the English (source) SRT once
         from translate_audio import export_srt
@@ -505,11 +473,24 @@ def _process_job(job_id: str,retry_only: bool=False):
         translation_status = process_translation_job(job_id,retry_only) or "failed"
     except Exception as error:
         print(f"[JOB {job_id}] Translation phase failed: {error}")
-    if retry_only and job.get('compression_status')=='completed':
-        status='completed' if translation_status=='completed' else 'partial'
-        update_job(job_id,status=status,error=None if status=='completed' else 'Some languages failed after retry',progress=job.get('compression_summary') or job.get('progress',''),finished_at=datetime.now().isoformat())
+    if job.get('compression_status')=='completed' or (job.get('preprocessing_status') in ('completed','not_required') and job.get('compression_status')=='failed'):
+        compression_done=job.get('compression_status')=='completed'
+        status='completed' if translation_status=='completed' and compression_done else 'partial' if compression_done or get_job(job_id).get('completed_langs') else 'failed'
+        update_job(job_id,status=status,error=None if status=='completed' else 'Unfinished translation or compression steps remain; available files are retained',progress=job.get('compression_summary') or job.get('progress',''),finished_at=datetime.now().isoformat())
         if status=='completed':clear_preprocessed(DATA_DIR,job_id)
         return
+    compression_ok, summary = compress_combined_source(job)
+    any_translation = bool(get_job(job_id).get("completed_langs"))
+    status = "completed" if translation_status == "completed" and compression_ok else "partial" if any_translation or compression_ok else "failed"
+    update_job(job_id, status=status, progress=summary, current_lang="", compression_status="completed" if compression_ok else "failed",compression_summary=summary,
+        error=None if status == "completed" else "One or more translation/compression steps failed. Available files are retained.",
+        finished_at=datetime.now().isoformat())
+    if status=="completed":clear_preprocessed(DATA_DIR,job_id)
+
+
+def compress_combined_source(job):
+    """GPU source compression is independent of translated audio; publish atomically."""
+    job_id = job['id']
     update_job(job_id, status="processing", compression_status="processing", finished_at=None, current_lang="", progress="Compressing source media…")
     output_dir = OUTPUT_DIR / job_id
     output_dir.mkdir(exist_ok=True)
@@ -534,12 +515,84 @@ def _process_job(job_id: str,retry_only: bool=False):
                 print(f"[JOB {job_id}] Compression failed: {result.get('reason', 'unknown')}")
     except Exception as error:
         print(f"[JOB {job_id}] Compression failed: {error}")
-    any_translation = bool(get_job(job_id).get("completed_langs"))
-    status = "completed" if translation_status == "completed" and compression_ok else "partial" if any_translation or compression_ok else "failed"
-    update_job(job_id, status=status, progress=summary, current_lang="", compression_status="completed" if compression_ok else "failed",compression_summary=summary,
-        error=None if status == "completed" else "One or more translation/compression steps failed. Available files are retained.",
-        finished_at=datetime.now().isoformat())
-    if status=="completed":clear_preprocessed(DATA_DIR,job_id)
+    update_job(job_id,compression_status="completed" if compression_ok else "failed",compression_summary=summary)
+    return compression_ok, summary
+
+
+def prepare_source(job):
+    """Persist source preparation before handing work to the translation workers."""
+    job_id=job['id']
+    cached=load_preprocessed(DATA_DIR,job_id)
+    if cached is not None:return cached
+    update_job(job_id,stage='preprocessing',preprocessing_status='processing',progress='Transcribing and separating vocals on the shared GPU queue…')
+    max_speakers=1 if job['voice_mode'] in ('male','female') else (job.get('max_speakers') or 1)
+    prepared=preprocess_audio(input_file=str(UPLOAD_DIR/job['filename']),source_lang=job.get('source_lang') or None,
+        whisper_model=job['whisper_model'],min_speakers=1,max_speakers=max_speakers,
+        hf_token=job.get('hf_token') or SECURITY.config.get('hf_token') or None,
+        remove_vocals=bool(job['remove_vocals'] and job['original_volume']>0),
+        srt_file=str(UPLOAD_DIR/job['srt_filename']) if job.get('srt_filename') else None,
+        detect_genders=job['voice_mode']=='mixed',progress_callback=lambda message:update_job(job_id,progress=message))
+    prepared=save_preprocessed(DATA_DIR,job_id,prepared)
+    lease=(prepared.get('gpu_metrics') or {}).get('lease') or {}
+    update_job(job_id,preprocessing_status='completed',compute_backend=prepared.get('compute_backend','gpu'),
+        gpu_lease_seconds=lease.get('lease_seconds_observed'),gpu_estimated_cost=lease.get('estimated_compute_usd'))
+    return prepared
+
+
+def enqueue_job(job_id, retry_only=False):
+    """One GPU lane feeds the separate bounded translation lane.
+
+    GPU work is completed up front, even while earlier jobs are translating.
+    Failed-language-only retries with a valid source cache need no GPU slot.
+    """
+    job=get_job(job_id)
+    if not job:return
+    if job.get('job_type')=='optimise' and Path(job['filename']).suffix.lower() in AUDIO_EXTS:
+        return JOB_POOL.submit(process_job,job_id,retry_only)
+    targets=set(filter(None,job.get('target_langs','').split(',')))
+    remaining=targets-set(filter(None,job.get('completed_langs','').split(',')))
+    preparation_needed=bool(remaining) and load_preprocessed(DATA_DIR,job_id) is None
+    compression_needed=job.get('job_type') in ('combined','optimise') and job.get('compression_status')!='completed'
+    if job.get('job_type')!='optimise' and not preparation_needed and not compression_needed:
+        update_job(job_id,stage='ready_for_translation',progress='GPU steps complete · waiting for a translation worker')
+        return JOB_POOL.submit(process_job,job_id,True)
+    return GPU_POOL.submit(stage_job,job_id,retry_only)
+
+
+@_trace_job_stage("gpu_queue")
+def stage_job(job_id,retry_only=False):
+    """Serialize preprocessing + compression, then immediately advance the GPU queue."""
+    job=get_job(job_id)
+    if not job:return
+    if job.get('job_type')=='optimise':return process_job(job_id,retry_only)
+    update_job(job_id,status='processing',started_at=job.get('started_at') or datetime.now().isoformat(),
+               compute_backend='gpu_requested',error=None,finished_at=None)
+    prep_error=None
+    try:
+        remaining=set(filter(None,job['target_langs'].split(',')))-set(filter(None,job.get('completed_langs','').split(',')))
+        if remaining:
+            try:
+                prepare_source(job)
+                update_job(job_id,preprocessing_status='completed')
+            except Exception as error:
+                prep_error=error
+                update_job(job_id,preprocessing_status='failed')
+        else:
+            update_job(job_id,preprocessing_status='not_required')
+        if job.get('job_type')=='combined' and job.get('compression_status')!='completed':
+            compress_combined_source(job)
+        if prep_error:
+            latest=get_job(job_id)
+            status='partial' if latest.get('completed_langs') or latest.get('compression_status')=='completed' else 'failed'
+            update_job(job_id,status=status,error=f'Preprocessing failed: {prep_error}',retrying=0,finished_at=datetime.now().isoformat())
+            return
+        update_job(job_id,stage='ready_for_translation',progress='GPU steps complete · waiting for a translation worker')
+        # Translation consumes the persisted source; it must not rent another GPU.
+        return _metric_submit(JOB_POOL,process_job,job_id,True)
+    except Exception as error:
+        latest=get_job(job_id) or job
+        status='partial' if latest.get('completed_langs') or latest.get('compression_status')=='completed' else 'failed'
+        update_job(job_id,status=status,error=f'GPU queue failed: {error}',retrying=0,running_languages='{}',finished_at=datetime.now().isoformat())
 
 
 # ─── FastAPI App ────────────────────────────────────────────────────────────
@@ -750,7 +803,7 @@ async def create_job(
     update_job(job_id, job_type="combined" if workflow == "both" else "translate", compression_profile=compression_profile,compression_status="queued" if workflow=="both" else "not_requested")
 
     # Start worker thread
-    JOB_POOL.submit(process_job, job_id)
+    enqueue_job(job_id)
 
     return {"job_id": job_id, "status": "queued", "target_langs": langs}
 
@@ -799,7 +852,7 @@ async def create_optimise_job(
         )
 
     update_job(job_id, compression_profile=profile,compression_status="queued")
-    JOB_POOL.submit(process_job, job_id)
+    enqueue_job(job_id)
 
     return {"job_id": job_id, "status": "queued", "type": "optimise"}
 
@@ -923,11 +976,10 @@ async def retry_failed(job_id: str,_auth=Depends(require_auth)):
         job=dict(row)
         if job['status'] not in ('partial','failed') or job.get('retrying'):raise HTTPException(409,'This job is already running or has no failed work')
         if db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','processing')").fetchone()[0]>=20:raise HTTPException(429,'Queue full; retry when a job finishes')
-        failed=[c for c in job.get('failed_langs','').split(',') if c]
-        if not failed and job['job_type']!='optimise':failed=[c for c in job['target_langs'].split(',') if c and c not in job.get('completed_langs','').split(',')]
+        failed=[c for c in job['target_langs'].split(',') if c and c not in job.get('completed_langs','').split(',')] if job['job_type']!='optimise' else []
         if not failed and job['job_type']!='optimise' and job.get('compression_status')=='completed':raise HTTPException(409,'No failed work to retry')
-        db.execute("UPDATE jobs SET status='queued',stage='queued',retrying=1,error=NULL,finished_at=NULL WHERE id=?",(job_id,))
-    JOB_POOL.submit(process_job,job_id,True)
+        db.execute("UPDATE jobs SET status='queued',stage='queued',retrying=1,error=NULL,started_at=NULL,finished_at=NULL WHERE id=?",(job_id,))
+    enqueue_job(job_id,True)
     return {'job_id':job_id,'status':'queued','retry_languages':failed,'retry_compression':job.get('compression_status')!='completed' and job['job_type'] in ('optimise','combined')}
 
 

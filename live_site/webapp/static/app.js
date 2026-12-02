@@ -246,7 +246,7 @@ async function stageMedia(file, progress) {
             }
             fileInput.value = '';
             clearSrt();
-            notice.textContent = `${accepted} video(s) queued. Up to two jobs process at a time; the rest wait safely in the queue. You can leave once uploads are complete.`;
+            notice.textContent = `${accepted} video(s) queued. GPU steps run in one shared queue; translation runs alongside them. You can leave once uploads are complete.`;
         } catch (error) {
             notice.textContent = `${accepted} of ${pending.length} queued. ${error.message}. Remaining videos stay selected for retry. Check the jobs table before retrying after a network error.`;
         } finally {
@@ -444,7 +444,7 @@ async function stageMedia(file, progress) {
             const displayName = job.filename || '';
             const backend = job.status === 'queued' ? 'Waiting for compute' : job.compute_backend === 'gpu' ? 'GPU' : job.compute_backend === 'gpu_requested' ? 'GPU requested' : 'No GPU stage recorded';
             const compression = compressionValues(job);
-            const stageNames={queued:'Waiting in queue',preprocessing:'Transcription & vocal separation',translation_and_speech:'Translation & speech generation',retrying_failed:'Retrying failed languages',compressing:'Compressing source file',completed:'All requested steps complete',partial:'Some requested steps need retry',failed:'Processing stopped'};
+            const stageNames={queued:'Waiting in queue',preprocessing:'Transcription & vocal separation',ready_for_translation:'GPU steps complete · waiting for translation',translation_and_speech:'Translation & speech generation',retrying_failed:'Retrying failed languages',compressing:'Compressing source file',completed:'All requested steps complete',partial:'Some requested steps need retry',failed:'Processing stopped'};
             const stage=stageNames[job.stage] || (active ? 'Processing' : stageNames[job.status] || '');
             const retryButton=['partial','failed'].includes(job.status) ? `<button class="btn btn-sm btn-primary" data-action="retryFailed" data-job-id="${job.id}" ${job.retrying || retryRequests.has(job.id) ? 'disabled' : ''}>Retry failed only${failed.length ? ` (${failed.length})` : ''}</button>` : '';
             const progress = active ? job.progress || 'Waiting to start…' : optimise ? '' : `${completed.length}/${targets.length} languages complete${failed.length ? ` · ${failed.length} failed` : ''}`;

@@ -68,16 +68,17 @@ class SecurityTests(unittest.TestCase):
             for jid,status in [('queued-check','queued'),('active-check','processing')]:
                 db.execute("INSERT INTO jobs (id,filename,target_langs,status,created_at,completed_langs) VALUES (?,?,?,?,?,?)",(jid,'fixture.mp4','hi,fr',status,'2026-12-02','hi'))
         m.init_db()
-        with patch.object(m,'JOB_POOL',Mock()) as queue:
+        with patch.object(m,'GPU_POOL',Mock()) as queue:
             m.resume_pending_jobs()
             self.assertEqual(queue.submit.call_count,2)
-            self.assertIn(((m.process_job,'active-check',True),),[(call.args,) for call in queue.submit.call_args_list])
+            self.assertIn(((m.stage_job,'active-check',True),),[(call.args,) for call in queue.submit.call_args_list])
         with m.get_db() as db:
             row=dict(db.execute("SELECT * FROM jobs WHERE id='active-check'").fetchone())
             self.assertEqual((row['status'],row['stage'],row['completed_langs']),('queued','queued','hi'))
             db.execute("DELETE FROM jobs")
         jobid='a'*12;out=m.OUTPUT_DIR/jobid;out.mkdir();(out/'audio.mp3').write_bytes(b'test')
-        m.get_job=lambda j:{'id':jobid,'filename':'file.mp4','hf_token':'hidden','openrouter_api_key':'hidden'} if j==jobid else None
+        actual_get_job=m.get_job
+        m.get_job=lambda j:{'id':jobid,'filename':'file.mp4','hf_token':'hidden','openrouter_api_key':'hidden'} if j==jobid else actual_get_job(j)
         c=TestClient(m.app,base_url='https://aichatbot.marinepals.com')
         self.assertEqual(c.get(f'/outputs/{jobid}/audio.mp3').status_code,401)
         self.assertEqual(c.get('/api/jobs').status_code,401)
@@ -89,7 +90,7 @@ class SecurityTests(unittest.TestCase):
         # The ordinary form defaults to one combined job and all configured languages.
         from unittest.mock import Mock, patch
         m.UPLOAD_DIR=self.root/'uploads';m.UPLOAD_DIR.mkdir()
-        with patch.object(m,'JOB_POOL',Mock()):
+        with patch.object(m,'GPU_POOL',Mock()):
             created=c.post('/api/jobs',files={'file':('fixture.mp4',b'fixture','video/mp4')},headers={'Origin':'https://aichatbot.marinepals.com'})
         self.assertEqual(created.status_code,200)
         with m.get_db() as db:
@@ -98,13 +99,13 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(row['target_langs'],'hi')
         self.assertEqual(row['compression_profile'],'smallest')
         # Multiple uploads create separate queued jobs without starting extra workers.
-        with patch.object(m,'JOB_POOL',Mock()) as queue:
+        with patch.object(m,'GPU_POOL',Mock()) as queue:
             for index in range(2):
                 reply=c.post('/api/jobs',files={'file':(f'course-{index}.mp4',b'fixture','video/mp4')},headers={'Origin':'https://aichatbot.marinepals.com'})
                 self.assertEqual(reply.status_code,200)
             self.assertEqual(queue.submit.call_count,2)
         # Each video stores only its own supplied source SRT.
-        with patch.object(m,'JOB_POOL',Mock()):
+        with patch.object(m,'GPU_POOL',Mock()):
             for index in range(2):
                 cue=f'1\n00:00:00,000 --> 00:00:01,000\nTranscript {index}\n'.encode()
                 reply=c.post('/api/jobs',files={'file':(f'paired-{index}.mp4',b'fixture','video/mp4'),'srt_file':(f'paired-{index}.srt',cue,'text/plain')},headers={'Origin':'https://aichatbot.marinepals.com'})
@@ -165,6 +166,7 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(combined['status'],'completed')
         self.assertEqual((out/'source_compressed.mp4').read_bytes(),b'encoded')
         self.assertFalse(any(p.name.startswith('.compression-') for p in out.iterdir()))
+        combined['compression_status']='failed'
         with patch.object(m,'process_translation_job',return_value='completed'), patch.object(m,'optimise_media',return_value={'ok':False,'reason':'test failure'}):
             m.process_job.__wrapped__(jobid)
         self.assertEqual(combined['status'],'partial')
@@ -197,13 +199,13 @@ class SecurityTests(unittest.TestCase):
             db.execute("UPDATE jobs SET status='completed'")
             db.execute("UPDATE jobs SET status='partial',target_langs='hi,th',completed_langs='hi',failed_langs='th',job_type='combined',compression_status='completed',compression_summary='Source compressed · 50% smaller' WHERE id=?",(created.json()['job_id'],))
         route_id=created.json()['job_id']
-        with patch.object(m,'JOB_POOL',Mock()) as queue:
+        with patch.object(m,'GPU_POOL',Mock()) as queue, patch.object(m,'get_job',side_effect=actual_get_job), patch.object(m,'update_job',side_effect=lambda *a,**k:None):
             response=c.post('/api/jobs/'+route_id+'/retry',headers={'Origin':'https://aichatbot.marinepals.com'})
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.json()['retry_languages'],['th'])
             self.assertFalse(response.json()['retry_compression'])
             self.assertEqual(c.post('/api/jobs/'+route_id+'/retry',headers={'Origin':'https://aichatbot.marinepals.com'}).status_code,409)
-            queue.submit.assert_called_once_with(m.process_job,route_id,True)
+            queue.submit.assert_called_once_with(m.stage_job,route_id,True)
         preserved=dict(retry_job,job_type='combined',compression_status='completed',compression_summary='Source compressed · 50% smaller')
         with patch.object(m,'get_job',return_value=preserved),patch.object(m,'update_job',side_effect=lambda j,**v:preserved.update(v)),patch.object(m,'process_translation_job',return_value='completed') as translate,patch.object(m,'optimise_media') as encode:
             m.process_job.__wrapped__(jobid,True)

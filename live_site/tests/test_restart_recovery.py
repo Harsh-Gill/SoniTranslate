@@ -46,6 +46,7 @@ if mode=='seed':
     folder=m.OUTPUT_DIR/'aaaaaaaaaaaa';folder.mkdir();(folder/'aaaaaaaaaaaa_course__hi.mp3').write_bytes(b'keep-completed-hindi');(folder/'course_compressed.mp4').write_bytes(b'keep-completed-compression')
 else:
     m.startup()
+    m.GPU_POOL.shutdown(wait=True)
     m.JOB_POOL.shutdown(wait=True)
     m.LANGUAGE_POOL.shutdown(wait=True)
 '''
@@ -67,7 +68,11 @@ class RestartRecoveryTests(unittest.TestCase):
                     time.sleep(.05)
                 self.assertEqual(len(list(root.glob('blocked-*'))),2)
                 db=sqlite3.connect(root/'sonitranslate.db')
-                self.assertEqual(db.execute("SELECT status FROM jobs WHERE id='cccccccccccc'").fetchone()[0],'queued')
+                while time.monotonic()<deadline:
+                    stage=db.execute("SELECT stage FROM jobs WHERE id='cccccccccccc'").fetchone()[0]
+                    if stage=='ready_for_translation':break
+                    time.sleep(.02)
+                self.assertEqual(stage,'ready_for_translation')
                 db.close()
             finally:
                 child.kill();child.wait(timeout=5)

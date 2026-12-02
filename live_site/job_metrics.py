@@ -27,6 +27,20 @@ def trace_job(fn):
   finally:emit('job_returned',elapsed_seconds=time.perf_counter()-start);_CONTEXT.reset(token)
  return wrapped
 
+def trace_job_stage(name):
+ def decorate(fn):
+  @functools.wraps(fn)
+  def wrapped(job_id,*args,**kwargs):
+   token=_CONTEXT.set({'job_id':str(job_id)});start=time.perf_counter();outcome='returned';error_type=None
+   emit('stage_started',stage=name)
+   try:return fn(job_id,*args,**kwargs)
+   except BaseException as exc:outcome='raised';error_type=type(exc).__name__;raise
+   finally:
+    emit('stage_finished',stage=name,elapsed_seconds=time.perf_counter()-start,outcome=outcome,error_type=error_type)
+    _CONTEXT.reset(token)
+  return wrapped
+ return decorate
+
 def phase(name,language_arg=None):
  def decorate(fn):
   signature=inspect.signature(fn)
