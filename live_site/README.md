@@ -167,3 +167,9 @@ the $20 monthly guard. The upload-hold path has focused broker/worker tests but
 has not yet been measured in a fresh live GPU rental. No new rental was launched
 for this release acceptance. Existing hosting/API/storage costs are not zeroed by
 that statement.
+
+The [3 December live speed and integrity experiment](../live_gpu/LIVE_SPEED_INTEGRITY_2026-12-03.md)
+completed two full 22-language courses through the public API. Both ZIPs and all
+44 audio/SRT pairs passed technical validation. The report distinguishes the
+25m51s production-load batch from 44-second warm GPU preprocessing, records shared
+rental cleanup/cost, and leaves the isolated upload-pause control inconclusive.
