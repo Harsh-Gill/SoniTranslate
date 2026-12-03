@@ -143,3 +143,27 @@ remain in force. Abandoned uploads release their hold by expiry.
 Focused acceptance: 25 broker/client/worker/speech tests pass, including fixed-male
 Hindi fallback and idle-worker upload hold expiry. Live deployment and failed-only
 course recovery are checked separately; a full new GPU benchmark is not implied.
+
+Live acceptance, 3 December: production source hash matched the pushed recovery
+source and the speech client is 7.4.2. Twelve applicable speech reliability checks
+passed in the production runtime. One older isolated job-worker fixture remains
+stale after the scheduler refactor (_process_job is absent from its extracted
+namespace); it is excluded from that speech-check count, not reported as passing.
+The 25 focused broker/client/worker/recovery checks also passed locally.
+
+The previously partial RoRo course completed 17/17 after a Hindi-only retry in
+150.77 seconds. Its decoded Hindi audio and original video both measured 443,600
+ms; all 103 SRT cues passed bounded layout/timing validation. Thirty-four existing
+media/subtitle outputs retained modification times preceding the retry. No GPU
+request occurred in this retry. The native male voice recovered on this attempt,
+so this is not a full-course test of the alternate voice. A separate real Hindi
+sentence succeeded with Brian multilingual male in 4.4 seconds, and deterministic
+coverage forces the fixed-male fallback. The other reported free-fall job was
+already 16/16 complete and was not rerun.
+
+The GPU broker code hash and new worker bundle were verified after deployment;
+all environment settings except the worker bundle key were preserved, including
+the $20 monthly guard. The upload-hold path has focused broker/worker tests but
+has not yet been measured in a fresh live GPU rental. No new rental was launched
+for this release acceptance. Existing hosting/API/storage costs are not zeroed by
+that statement.
