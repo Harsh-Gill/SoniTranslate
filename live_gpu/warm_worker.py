@@ -27,7 +27,7 @@ def run(path):
             except BaseException:publish('failed');raise
             finally:task.unlink(missing_ok=True);shutil.rmtree(work,ignore_errors=True)
             idle_since=time.monotonic();publish('idle')
-        elif time.monotonic()-idle_since>=60:break
+        elif time.monotonic()-idle_since>=60 and time.time()>=job.get('upload_hold_until',0):break
         else:publish('idle' if last else 'starting')
         time.sleep(3)
     publish('stopped')

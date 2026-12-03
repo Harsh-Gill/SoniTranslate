@@ -1052,41 +1052,45 @@ def _speech_windows(segments, input_duration_ms):
 
 
 def _generate_with_voice_recovery(segments,target_lang,audio_dir,voice,voice_map,allow_fallback):
-    """Recover auto/mixed voices; Vietnamese also has a language-capable fallback."""
+    """Bounded recovery preserves both the requested language and gender."""
     try:
         paths=generate_tts(segments,target_lang,audio_dir,voice=voice,voice_map=voice_map,natural_rate=True)
         return paths,voice_map
     except RuntimeError as error:
-        if not allow_fallback or not str(error).startswith('Speech generation failed for '):
+        if not str(error).startswith('Speech generation failed for '):
+            raise
+        if voice and not voice_map:
+            voice_map={"SPEAKER_00":voice.replace("-Male", "").replace("-Female", "")}
+        if not voice_map:
             raise
         pools=get_edge_voices_by_gender(target_lang)
         prefix=_edge_voice_prefix(target_lang).lower()+'-'
         alternate={}
-        for speaker,current in (voice_map or {}).items():
-            gender='Female' if current in pools['Male'] else 'Male'
+        for speaker,current in voice_map.items():
+            if current in pools['Male'] or current=='en-US-BrianMultilingualNeural':
+                gender='Male'
+            elif current in pools['Female'] or current=='en-US-EmmaMultilingualNeural':
+                gender='Female'
+            else:
+                raise error
             candidates=[v for v in pools[gender] if v.lower().startswith(prefix) and v!=current]
+            # These explicitly multilingual voices support Hindi and Vietnamese.
+            # Ordinary English voices must never substitute for target speech.
+            if not candidates and target_lang in ('hi','vi'):
+                candidate=('en-US-BrianMultilingualNeural' if gender=='Male'
+                           else 'en-US-EmmaMultilingualNeural')
+                if candidate!=current:
+                    candidates=[candidate]
             if not candidates:
                 raise error
             alternate[speaker]=candidates[0]
-        if not alternate:
-            raise error
-        print(f"    Native voice recovery for {target_lang}: {alternate}")
-        try:
-            paths=generate_tts(segments,target_lang,os.path.join(audio_dir,'native-recovery'),
-                voice_map=alternate,natural_rate=True)
-            return paths,alternate
-        except RuntimeError as recovery_error:
-            if target_lang != 'vi' or not str(recovery_error).startswith('Speech generation failed for '):
-                raise
-            # These explicitly multilingual voices support Vietnamese despite
-            # their en-US primary locale. Ordinary English voices do not.
-            multilingual={speaker: ('en-US-EmmaMultilingualNeural'
-                if current in pools['Female'] else 'en-US-BrianMultilingualNeural')
-                for speaker,current in voice_map.items()}
-            print(f"    Vietnamese multilingual voice recovery: {multilingual}")
-            paths=generate_tts(segments,target_lang,os.path.join(audio_dir,'multilingual-recovery'),
-                voice_map=multilingual,natural_rate=True)
-            return paths,multilingual
+        from job_metrics import emit
+        emit("speech_voice_recovery",requested_voices=voice_map,recovery_voices=alternate,
+             gender_change=False)
+        print(f"    Same-gender voice recovery for {target_lang}: {alternate}")
+        paths=generate_tts(segments,target_lang,os.path.join(audio_dir,'voice-recovery'),
+                           voice_map=alternate,natural_rate=True)
+        return paths,alternate
 
 
 @_metric_phase('speech_synthesis')

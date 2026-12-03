@@ -177,6 +177,14 @@ def handler(event, context):
     if op == "prepare":
         options = validate_options(event.get("options", {}))
         put_json(prefix + "options.json", options)
+        # Reserve an existing idle worker while the next source uploads. This
+        # never launches a rental and cannot extend the worker's hard lifetime.
+        pool = read_json("control/warm.json", {})
+        if os.environ.get("GPU_WARM_ENABLED") == "1" and pool and not pool.get("active_token"):
+            command_key = "pools/" + pool["pool_token"] + "/command.json"
+            command = read_json(command_key, {})
+            command["upload_hold_until"] = time.time() + 330
+            put_json(command_key, command)
         return {"upload_url": signed(prefix + "input", "put_object")}
     if op == "launch":
         reap()

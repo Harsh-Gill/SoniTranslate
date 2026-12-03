@@ -101,6 +101,14 @@ class BrokerTests(unittest.TestCase):
         with patch.dict(sys.modules, {"boto3": stub}):
             spec.loader.exec_module(self.broker)
 
+    def test_prepare_holds_existing_idle_worker_without_launch(self):
+        b=self.broker;pool={'pool_token':'pool','active_token':None}
+        def read(key,default=None):return pool if key=='control/warm.json' else {'token':'previous'}
+        with patch.dict(b.os.environ,{'GPU_WARM_ENABLED':'1'}),patch.object(b,'read_json',side_effect=read),patch.object(b,'put_json') as put,patch.object(b,'signed',return_value='upload'),patch.object(b.time,'time',return_value=100):
+            b.handler({'op':'prepare','token':'a'*32,'options':{'task':'compress','duration_ms':1000}},None)
+        self.assertEqual(put.call_args.args,('pools/pool/command.json',{'token':'previous','upload_hold_until':430}))
+        b.ec2.run_instances.assert_not_called()
+
     def test_invalid_token_never_calls_cloud(self):
         with self.assertRaises(ValueError):
             self.broker.handler({"op": "launch", "token": "../control"}, None)

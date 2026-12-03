@@ -128,3 +128,18 @@ Live stage-queue acceptance: two 25.821-second clips, all 22 languages each plus
 Validation also caught a 29 ms overhang in the first clip's English source SRT. Source exports now receive the actual video duration, clamp a crossing boundary without dropping text, and reject wholly out-of-range cues. A regression test covers the edge. The affected fixture's source SRT was corrected atomically, preserving text and all other 45 files byte for byte. Corrected outputs passed validation; no completed translation or GPU stage was regenerated. Eighteen focused tests pass (four scheduler, six security/route, one killed-process recovery, seven subtitle checks). There was one external status-monitor read timeout; origin health was 35 ms and jobs continued; final HTTP downloads passed.
 
 Acceptance: **4/4** — serialized GPU handoff with parallel translation, selective failure/restart recovery, media/download validation, idle deployment and scoped GPU cleanup. These short clips prove queue/reuse behavior; the seven full-course batch has not been re-timed under the new scheduler. Long batches retain the existing rental lifetime rollover, one-active-GPU limit and $20 compute guard. Private clips, IDs, metrics and receipts stay outside Git.
+
+3 December recovery release: fixed-gender narration now has bounded same-gender
+voice recovery. Native voices are preferred; Hindi and Vietnamese can use the
+explicitly language-capable Brian/Emma multilingual voices when their native
+voice is unavailable. No cross-gender or ordinary English substitution is allowed.
+Recovery records requested and actual voices in metrics. The speech client is
+pinned to 7.4.2 for early-close retries and incomplete-audio detection.
+
+GPU prepare now places a 330-second upload hold on an existing idle warm worker.
+This covers the observed 82-second upload gap without launching a worker early.
+The normal idle timeout, hard rental lifetime, one-GPU limit and monthly budget
+remain in force. Abandoned uploads release their hold by expiry.
+Focused acceptance: 25 broker/client/worker/speech tests pass, including fixed-male
+Hindi fallback and idle-worker upload hold expiry. Live deployment and failed-only
+course recovery are checked separately; a full new GPU benchmark is not implied.

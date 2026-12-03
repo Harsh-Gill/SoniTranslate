@@ -1,2 +1,3 @@
 # Add to the existing, version-preserved production runtime.
 boto3>=1.35,<2
+edge-tts==7.4.2

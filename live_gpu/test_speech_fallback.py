@@ -29,3 +29,17 @@ class FallbackTests(unittest.TestCase):
  def test_relay_failure_never_creates_placeholder_audio(self):
   with self.assertRaises(RuntimeError):self.run_speech(Mock(side_effect=RuntimeError('relay failed')))
   self.assertFalse(Path(self.output).exists());self.assertTrue(self.semaphore.acquire(blocking=False))
+
+class VoiceRecoveryTests(unittest.TestCase):
+ def test_fixed_hindi_voice_recovers_without_english_substitution(self):
+  source=Path(__file__).resolve().parents[1]/'live_site/translate_audio.py'
+  node=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='_generate_with_voice_recovery')
+  generate=Mock(side_effect=[RuntimeError('Speech generation failed for hi segment 1'),['valid.ogg']])
+  metric=types.ModuleType('job_metrics');metric.emit=Mock()
+  ns={'generate_tts':generate,'get_edge_voices_by_gender':lambda lang:{'Male':['hi-IN-MadhurNeural'],'Female':['hi-IN-SwaraNeural']},'_edge_voice_prefix':lambda lang:'hi-IN','os':__import__('os')}
+  exec(compile(ast.Module(body=[node],type_ignores=[]),str(source),'exec'),ns)
+  with patch.dict(sys.modules,{'job_metrics':metric}):
+   paths,voices=ns['_generate_with_voice_recovery']([{'text':'Hindi'}],'hi','/tmp/test','hi-IN-MadhurNeural',None,False)
+  self.assertEqual(paths,['valid.ogg']);self.assertEqual(voices,{'SPEAKER_00':'en-US-BrianMultilingualNeural'})
+  self.assertFalse(metric.emit.call_args.kwargs['gender_change'])
+  self.assertEqual(generate.call_count,2)
