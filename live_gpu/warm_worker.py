@@ -24,14 +24,28 @@ def prepare_restart_probe(path, job):
     deadline = probe.get('deadline_epoch')
     if type(deadline) not in (int, float) or not time.time() < deadline <= time.time()+25*60:
         raise ValueError('Invalid restart-probe deadline')
+    resume_minutes=probe.get('resume_minutes',3)
+    if type(resume_minutes) is not int or not 1<=resume_minutes<=8:
+        raise ValueError('Invalid restart-probe resume limit')
+    resume_command=probe.get('resume_command_url')
+    resume_report=probe.get('resume_report_url')
+    if resume_command or resume_report:
+        from urllib.parse import urlsplit
+        wrapper=json.loads(Path(path).read_text())
+        host=urlsplit(wrapper['command_url']).hostname
+        if not all(isinstance(url,str) and urlsplit(url).scheme=='https' and urlsplit(url).hostname==host
+                   for url in (resume_command,resume_report)):
+            raise ValueError('Probe URLs must stay on the same private S3 host')
+        wrapper.update(command_url=resume_command,pool_report_url=resume_report,lab_deadline_epoch=deadline)
+        Path(path).write_text(json.dumps(wrapper));Path(path).chmod(0o600)
     marker = Path('/opt/sonitranslate-worker/restart-probe-started')
-    minutes = min(3 if marker.exists() else 17, max(1, math.ceil((deadline-time.time())/60)))
+    minutes = min(resume_minutes if marker.exists() else 17, max(1, math.ceil((deadline-time.time())/60)))
     hook = Path('/var/lib/cloud/scripts/per-boot/sonitranslate-restart-probe')
     hook.parent.mkdir(parents=True, exist_ok=True)
     script = "#!/bin/bash\nset -eu\n"
     script += f"remaining=$(( ({int(deadline)} - $(date +%s)) / 60 ))\n"
     script += 'if [ "$remaining" -le 0 ]; then /usr/sbin/shutdown -h now; exit 0; fi\n'
-    script += 'if [ "$remaining" -gt 3 ]; then remaining=3; fi\n/usr/sbin/shutdown -h +"$remaining"\n'
+    script += f'if [ "$remaining" -gt {resume_minutes} ]; then remaining={resume_minutes}; fi\n/usr/sbin/shutdown -h +"$remaining"\n'
     script += 'export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=120 SONITRANSLATE_WARM_WORKER=1\n'
     script += f'cd {shlex.quote(str(Path(path).resolve().parent))}\n'
     script += 'export LD_LIBRARY_PATH="$('+shlex.quote(sys.executable)+' -c \'import glob,sys; print(":".join(glob.glob(sys.prefix+"/lib/python*/site-packages/nvidia/*/lib")+glob.glob(sys.prefix+"/lib/python*/site-packages/torch/lib")))\'):${LD_LIBRARY_PATH:-}"\n'
@@ -45,6 +59,8 @@ def prepare_restart_probe(path, job):
 
 def run(path):
     cfg=json.loads(Path(path).read_text());deadline=time.monotonic()+23*60
+    if cfg.get('lab_deadline_epoch'):
+        deadline=min(deadline,time.monotonic()+max(0,cfg['lab_deadline_epoch']-time.time()))
     last=None;idle_since=time.monotonic()
     def publish(status):
         body=json.dumps({'status':status,'token':last,'epoch':time.time()}).encode()
@@ -52,6 +68,8 @@ def run(path):
     while time.monotonic()<deadline:
         with urllib.request.urlopen(cfg['command_url'],timeout=30) as response:job=json.load(response)
         token=job.get('token')
+        if job.get('lab_idle_only') and cfg.get('lab_deadline_epoch'):
+            last=token;publish('idle');time.sleep(3);continue
         if token and token!=last:
             restart_probe=prepare_restart_probe(path,job)
             last=token;publish('busy');work=Path('/tmp/sonitranslate-task')

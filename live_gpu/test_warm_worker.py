@@ -19,6 +19,17 @@ class WarmExitTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     warm_worker.prepare_restart_probe('config.json',{'restart_probe':{'deadline_epoch':value}})
 
+    def test_probe_resume_settings_are_bounded_and_host_restricted(self):
+        with patch.object(warm_worker.time,'time',return_value=100):
+            for value in (0,9,True):
+                with self.assertRaises(ValueError):
+                    warm_worker.prepare_restart_probe('config.json',{'restart_probe':{'deadline_epoch':1000,'resume_minutes':value}})
+            with tempfile.TemporaryDirectory() as folder:
+                path=Path(folder)/'cfg.json';path.write_text(json.dumps({'command_url':'https://private.s3.us-west-2.amazonaws.com/old'}))
+                with self.assertRaises(ValueError):
+                    warm_worker.prepare_restart_probe(path,{'restart_probe':{'deadline_epoch':1000,
+                        'resume_command_url':'https://other.invalid/command','resume_report_url':'https://other.invalid/report'}})
+
     def test_restart_probe_boot_hook_and_second_boot_timeout(self):
         import subprocess
         with tempfile.TemporaryDirectory() as folder:

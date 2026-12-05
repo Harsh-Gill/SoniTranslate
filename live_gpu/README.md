@@ -113,3 +113,14 @@ restarted disk performance on the same input, plus full-course 22-language
 speech generation and final export validation. Production persistent-worker
 lifecycle support is still a separate change; changing shutdown behavior alone
 is insufficient for fresh signed commands and correct per-activation billing.
+
+Two-course candidate harness: `lab_attach.py` is loopback-only and can start/
+attach tasks only to one pre-existing, operator-owned, already-budgeted test
+instance. It has no RunInstances path. Its job, command and report keys use a
+private experiment prefix; production pool keys remain untouched. `lab_app.py`
+runs the real FastAPI routes against isolated data and forwards only GPU broker
+operations through the authenticated loopback SSH transport. Operator AWS
+credentials remain on the operator machine. The experimental boot hook accepts
+same-host private S3 resume URLs, at most eight resume minutes, and preserves an
+absolute deadline across boots. These are test tools, not a production persistent
+worker release.
