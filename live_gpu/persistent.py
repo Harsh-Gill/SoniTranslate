@@ -25,7 +25,14 @@ def reconcile(b):
         elif state == 'stopping' and current and heartbeat.get('status') == 'stopped':
             # Worker reports this only after task cleanup/artifact PUTs finish.
             if time.time()-heartbeat.get('epoch', time.time()) > 90:
-                b.ec2.stop_instances(InstanceIds=[iid], Force=True, SkipOsShutdown=True)
+                if not pool.get('stop_forced_epoch'):
+                    b.ec2.stop_instances(InstanceIds=[iid], Force=True, SkipOsShutdown=True)
+                    pool['stop_forced_epoch']=time.time()
+                    b.put_json('control/warm.json',pool)
+                elif time.time()-pool['stop_forced_epoch'] > 8*60:
+                    # A host that cannot park is unhealthy. Delete it rather
+                    # than block the queue forever or keep charging compute.
+                    b.ec2.terminate_instances(InstanceIds=[iid],Force=True,SkipOsShutdown=True)
         elif state == 'running' and current and heartbeat.get('status') == 'stopped':
             b.ec2.stop_instances(InstanceIds=[iid], Force=True, SkipOsShutdown=True)
 
@@ -64,6 +71,7 @@ def launch_existing(b, token, prefix):
         ledger['reservations'][token]['instance_id'] = pool['instance_id']
         b.put_json(budget_key, ledger)
         pool.update(requested_epoch=now, active_token=token, activation=token)
+        pool.pop('stop_forced_epoch',None)
         b.put_json('control/warm.json', pool)
         lease = {'instance_id': pool['instance_id'], 'requested_epoch': now,
                  'warm': True, 'pool_token': pool['pool_token']}

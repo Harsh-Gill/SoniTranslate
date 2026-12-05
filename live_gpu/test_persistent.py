@@ -74,6 +74,10 @@ class PersistentTests(unittest.TestCase):
         self.store[key]['activation']=self.pool['activation']
         with patch.object(persistent.time,'time',return_value=200):persistent.reconcile(self.b)
         self.b.ec2.stop_instances.assert_called_once_with(InstanceIds=['i-retained'],Force=True,SkipOsShutdown=True)
+        with patch.object(persistent.time,'time',return_value=260):persistent.reconcile(self.b)
+        self.b.ec2.stop_instances.assert_called_once()
+        with patch.object(persistent.time,'time',return_value=700):persistent.reconcile(self.b)
+        self.b.ec2.terminate_instances.assert_called_once()
 
     def test_hard_deadline_terminates_unfinished_work(self):
         self.instance['State']['Name']='running';self.pool['active_token']=self.token
