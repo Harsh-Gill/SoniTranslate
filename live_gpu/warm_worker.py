@@ -10,6 +10,39 @@ import urllib.request
 from worker import main
 
 
+def prepare_restart_probe(path, job):
+    """Operator-only experiment; ordinary broker jobs never carry this field.
+
+    A fixed absolute deadline bounds BOTH boots. No keys or arbitrary shell
+    commands enter the boot hook. The ordinary 25-minute reaper still applies.
+    """
+    probe = job.get('restart_probe')
+    if not isinstance(probe, dict):
+        return False
+    import math
+    import shlex
+    deadline = probe.get('deadline_epoch')
+    if type(deadline) not in (int, float) or not time.time() < deadline <= time.time()+25*60:
+        raise ValueError('Invalid restart-probe deadline')
+    marker = Path('/opt/sonitranslate-worker/restart-probe-started')
+    minutes = min(3 if marker.exists() else 17, max(1, math.ceil((deadline-time.time())/60)))
+    hook = Path('/var/lib/cloud/scripts/per-boot/sonitranslate-restart-probe')
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    script = "#!/bin/bash\nset -eu\n"
+    script += f"remaining=$(( ({int(deadline)} - $(date +%s)) / 60 ))\n"
+    script += 'if [ "$remaining" -le 0 ]; then /usr/sbin/shutdown -h now; exit 0; fi\n'
+    script += 'if [ "$remaining" -gt 3 ]; then remaining=3; fi\n/usr/sbin/shutdown -h +"$remaining"\n'
+    script += 'export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=120 SONITRANSLATE_WARM_WORKER=1\n'
+    script += f'cd {shlex.quote(str(Path(path).resolve().parent))}\n'
+    script += 'export LD_LIBRARY_PATH="$('+shlex.quote(sys.executable)+' -c \'import glob,sys; print(":".join(glob.glob(sys.prefix+"/lib/python*/site-packages/nvidia/*/lib")+glob.glob(sys.prefix+"/lib/python*/site-packages/torch/lib")))\'):${LD_LIBRARY_PATH:-}"\n'
+    script += 'exec '+shlex.quote(sys.executable)+' -u '+shlex.quote(str(Path(__file__).resolve()))+' '+shlex.quote(str(Path(path).resolve()))+' >>/var/log/sonitranslate-restart-probe.log 2>&1\n'
+    hook.write_text(script)
+    hook.chmod(0o700)
+    marker.touch(mode=0o600)
+    subprocess.run(['/usr/sbin/shutdown','-h',f'+{minutes}'], check=True)
+    return True
+
+
 def run(path):
     cfg=json.loads(Path(path).read_text());deadline=time.monotonic()+23*60
     last=None;idle_since=time.monotonic()
@@ -20,12 +53,17 @@ def run(path):
         with urllib.request.urlopen(cfg['command_url'],timeout=30) as response:job=json.load(response)
         token=job.get('token')
         if token and token!=last:
+            restart_probe=prepare_restart_probe(path,job)
             last=token;publish('busy');work=Path('/tmp/sonitranslate-task')
             shutil.rmtree(work,ignore_errors=True)
             task=Path('/opt/sonitranslate-worker/task.json');task.write_text(json.dumps(job));task.chmod(0o600)
             try:main(task)
             except BaseException:publish('failed');raise
             finally:task.unlink(missing_ok=True);shutil.rmtree(work,ignore_errors=True)
+            if restart_probe:
+                publish('paused')
+                subprocess.run(['/usr/sbin/shutdown','-h','now'],check=False)
+                os._exit(0)
             idle_since=time.monotonic();publish('idle')
         elif time.monotonic()-idle_since>=60 and time.time()>=job.get('upload_hold_until',0):break
         else:publish('idle' if last else 'starting')

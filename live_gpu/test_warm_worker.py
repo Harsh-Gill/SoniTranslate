@@ -8,6 +8,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import warm_worker
 
 class WarmExitTests(unittest.TestCase):
+    def test_restart_probe_is_disabled_for_ordinary_jobs(self):
+        with patch.object(warm_worker.subprocess,'run') as command:
+            self.assertFalse(warm_worker.prepare_restart_probe('config.json',{}))
+        command.assert_not_called()
+
+    def test_restart_probe_deadline_cannot_be_unbounded_or_expired(self):
+        with patch.object(warm_worker.time,'time',return_value=100):
+            for value in (99,1601,'tomorrow',True):
+                with self.assertRaises(ValueError):
+                    warm_worker.prepare_restart_probe('config.json',{'restart_probe':{'deadline_epoch':value}})
+
+    def test_restart_probe_boot_hook_and_second_boot_timeout(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            marker=Path(folder)/'marker';hook=Path(folder)/'hook';cfg=Path(folder)/'config.json'
+            real_path=Path
+            def mapped(value):
+                if str(value)=='/opt/sonitranslate-worker/restart-probe-started':return marker
+                if str(value)=='/var/lib/cloud/scripts/per-boot/sonitranslate-restart-probe':return hook
+                return real_path(value)
+            with patch.object(warm_worker,'Path',side_effect=mapped),patch.object(warm_worker.time,'time',return_value=100),patch.object(warm_worker.subprocess,'run') as command:
+                self.assertTrue(warm_worker.prepare_restart_probe(cfg,{'restart_probe':{'deadline_epoch':1000}}))
+                self.assertEqual(command.call_args.args[0],['/usr/sbin/shutdown','-h','+15'])
+                self.assertTrue(warm_worker.prepare_restart_probe(cfg,{'restart_probe':{'deadline_epoch':1000}}))
+                self.assertEqual(command.call_args.args[0],['/usr/sbin/shutdown','-h','+3'])
+            subprocess.run(['bash','-n',str(hook)],check=True)
+            self.assertIn('1000 - $(date +%s)',hook.read_text())
+
     def test_idle_exit_bypasses_cached_runtime_destructors_after_reporting(self):
         with tempfile.TemporaryDirectory() as folder:
             cfg=Path(folder)/'config.json';cfg.write_text(json.dumps({'command_url':'https://example.invalid/command','pool_report_url':'https://example.invalid/report'}))
