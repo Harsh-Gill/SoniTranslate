@@ -102,5 +102,14 @@ input. The per-boot hook has an independent shutdown timer capped at three minut
 on the second boot. The ordinary expiry reaper and budget reservation remain in
 force. The experimental worker must be terminated and its temporary bundle
 selection restored after the probe. This is not production persistent-worker
-support. `live_site/batched_speech.py` is also experimental and is not connected
-to production generation; it rejects missing words or ambiguous cue boundaries.
+support. `live_site/batched_speech.py` is gated by `SONITRANSLATE_TTS_BATCH=1`,
+which is off by default and has not been enabled in production. Its renderer
+falls back to the existing per-cue retries/relay on ambiguous boundaries or
+provider failures. Korean bypasses batching. Gender selection, regeneration,
+the 1.5 cap, mixing and final-duration checks remain in the existing pipeline.
+
+The [5 December experiments](SPEED_EXPERIMENTS_2026-12-05.md) compare fresh and
+restarted disk performance on the same input, plus full-course 22-language
+speech generation and final export validation. Production persistent-worker
+lifecycle support is still a separate change; changing shutdown behavior alone
+is insufficient for fresh signed commands and correct per-activation billing.

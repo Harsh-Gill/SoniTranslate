@@ -114,6 +114,11 @@ class BrokerTests(unittest.TestCase):
             self.broker.handler({"op": "launch", "token": "../control"}, None)
         self.broker.ec2.run_instances.assert_not_called()
 
+    def test_restart_probe_cannot_be_enabled_through_normal_job_options(self):
+        result=self.broker.validate_options({'task':'preprocess','duration_ms':1000,
+            'restart_probe':{'deadline_epoch':9999999999}})
+        self.assertNotIn('restart_probe',result)
+
     def test_invalid_model_and_task_are_rejected(self):
         for options in ({"task": "shell", "duration_ms": 1000}, {"model": "arbitrary", "duration_ms": 1000},
                         {"source_lang": "en; command", "duration_ms": 1000}, {"compression_profile":"cpu", "duration_ms":1000}):

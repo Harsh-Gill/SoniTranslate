@@ -1191,6 +1191,12 @@ def generate_tts(
                             ) from None
                         await asyncio.sleep(1.5 * (attempt + 1))
 
+        if natural_rate and os.environ.get('SONITRANSLATE_TTS_BATCH') == '1' and target_lang != 'ko':
+            from batched_speech import render_batches
+            from job_metrics import emit
+            return await render_batches(segments, voice_map, audio_dir, generate_segment,
+                                        _SPEECH_LIMIT, limit, emit=emit)
+
         tasks = [asyncio.create_task(generate_segment(index, segment))
                  for index, segment in enumerate(segments)]
         try:
