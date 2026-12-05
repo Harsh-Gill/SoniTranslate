@@ -1,5 +1,4 @@
 """Single retained, credential-free worker; compute is reserved per activation."""
-import base64
 import time
 
 
@@ -65,7 +64,9 @@ def launch_existing(b, token, prefix):
                'pool_report_url': b.signed('pools/'+pool['pool_token']+'/report.json', 'put_object'),
                'persistent': True, 'activation': token, 'deadline_epoch': now+b.TTL-120}
         # New user-data refreshes all signed URLs and runtime source on restart.
-        data = base64.b64encode(b.bootstrap_script(cfg, True).encode()).decode()
+        # ModifyInstanceAttribute.Value is a blob: botocore base64-encodes it.
+        # RunInstances.UserData is a string with different SDK handling.
+        data = b.bootstrap_script(cfg, True).encode()
         b.ec2.modify_instance_attribute(InstanceId=pool['instance_id'], UserData={'Value': data})
         ledger = b.read_json(budget_key)
         ledger['reservations'][token]['instance_id'] = pool['instance_id']

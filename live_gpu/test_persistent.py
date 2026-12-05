@@ -41,7 +41,10 @@ class PersistentTests(unittest.TestCase):
             result=persistent.launch_existing(b,self.token,self.prefix)
         self.assertTrue(result['warm_reused']);settle.assert_called_once();reserve.assert_called_once_with(self.token)
         b.ec2.run_instances.assert_not_called();b.ec2.start_instances.assert_called_once_with(InstanceIds=['i-retained'])
-        data=base64.b64decode(b.ec2.modify_instance_attribute.call_args.kwargs['UserData']['Value']).decode()
+        value=b.ec2.modify_instance_attribute.call_args.kwargs['UserData']['Value']
+        self.assertIsInstance(value,bytes)
+        self.assertTrue(value.startswith(b'#!/bin/bash\n'))
+        data=value.decode()
         self.assertIn('latest/user-data',data);self.assertIn('X-aws-ec2-metadata-token',data);self.assertIn('--on-active=25m',data)
         self.assertNotIn('start_pending',self.store[self.prefix+'lease.json'])
         cfg=json.loads(base64.b64decode(data.split("printf '%s' ")[1].split(' |')[0].strip("'")))
