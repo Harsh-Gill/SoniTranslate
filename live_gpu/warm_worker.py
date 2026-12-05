@@ -61,9 +61,12 @@ def run(path):
     cfg=json.loads(Path(path).read_text());deadline=time.monotonic()+23*60
     if cfg.get('lab_deadline_epoch'):
         deadline=min(deadline,time.monotonic()+max(0,cfg['lab_deadline_epoch']-time.time()))
+    if cfg.get('persistent'):
+        deadline=min(deadline,time.monotonic()+max(0,cfg['deadline_epoch']-time.time()))
     last=None;idle_since=time.monotonic()
     def publish(status):
-        body=json.dumps({'status':status,'token':last,'epoch':time.time()}).encode()
+        body=json.dumps({'status':status,'token':last,'epoch':time.time(),
+                         'activation':cfg.get('activation')}).encode()
         with urllib.request.urlopen(urllib.request.Request(cfg['pool_report_url'],data=body,method='PUT'),timeout=30) as r:r.read()
     while time.monotonic()<deadline:
         with urllib.request.urlopen(cfg['command_url'],timeout=30) as response:job=json.load(response)

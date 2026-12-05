@@ -124,3 +124,26 @@ credentials remain on the operator machine. The experimental boot hook accepts
 same-host private S3 resume URLs, at most eight resume minutes, and preserves an
 absolute deadline across boots. These are test tools, not a production persistent
 worker release.
+
+## Persistent stopped-worker release — 5 December 2026
+
+With `GPU_PERSISTENT_ENABLED=1`, one encrypted 40 GB gp3 root disk is retained
+while GPU compute is off. The monthly $20 guard conservatively reserves $3.20
+for that disk, leaving $16.80 for compute before existing usage. Each activation
+has a fresh reservation, fresh signed URLs and a 25-minute OS/control-plane cap.
+A one-minute expiry sweep reconciles completed idle shutdowns and stuck stops.
+Unfinished work at hard expiry is terminated instead of parked as healthy.
+
+A per-boot hook reads newly replaced user-data through IMDSv2; workers still have
+no IAM role, inbound access, provider credentials or arbitrary user commands.
+The previous activation is settled while stopped before StartInstances. Saved
+restart intent handles ambiguous start responses without a second rental. Late
+job cleanup cannot terminate another video's active task. Course files in the
+task directory are removed before parking; model/software caches persist.
+
+`SONITRANSLATE_TTS_BATCH=1` enables the tested batched speech implementation on
+the application server, retaining same-voice per-cue recovery and all existing
+subtitle, duration and 1.5x speech limits. No UI changes accompany this release.
+Rollback: restore the backed-up broker/environment and speech source/drop-in;
+terminate this service's retained worker before disabling its lifecycle sweep.
+A successful source push alone does not establish live acceptance.

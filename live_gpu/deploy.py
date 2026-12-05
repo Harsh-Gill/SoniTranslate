@@ -71,7 +71,7 @@ def deploy(args):
             arn_base + "security-group/" + sg, arn_base + "network-interface/*"]},
         {"Effect": "Allow", "Action": "ec2:CreateTags", "Resource": [arn_base + "instance/*", arn_base + "volume/*"],
          "Condition": {"StringEquals": {"ec2:CreateAction": "RunInstances", "aws:RequestTag/Service": "sonitranslate-gpu-v1"}}},
-        {"Effect": "Allow", "Action": "ec2:TerminateInstances", "Resource": arn_base + "instance/*",
+        {"Effect": "Allow", "Action": ["ec2:TerminateInstances", "ec2:StartInstances", "ec2:StopInstances", "ec2:ModifyInstanceAttribute"], "Resource": arn_base + "instance/*",
          "Condition": {"StringEquals": {"ec2:ResourceTag/Service": "sonitranslate-gpu-v1"}}},
         {"Effect": "Allow", "Action": "ec2:DescribeInstances", "Resource": "*"},
         {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::" + bucket},
@@ -88,9 +88,9 @@ def deploy(args):
                       "job_metrics.py": root / "live_site/job_metrics.py", "encoder_progress.py": root / "live_site/encoder_progress.py", "warm_worker.py": root / "live_gpu/warm_worker.py"})
     worker_key = "workers/" + hashlib.sha256(worker).hexdigest() + ".zip"
     s3.put_object(Bucket=bucket, Key=worker_key, Body=worker, ServerSideEncryption="AES256")
-    code = archive({"broker.py": root / "live_gpu/broker.py"})
+    code = archive({"broker.py": root / "live_gpu/broker.py", "persistent.py":root / "live_gpu/persistent.py"})
     env = {"GPU_BUCKET": bucket, "GPU_AMI": args.ami, "GPU_SUBNET": args.subnet, "GPU_SG": sg,
-           "GPU_WORKER_KEY": worker_key, "GPU_MONTHLY_USD": "20", "GPU_WARM_ENABLED": "1", "GPU_HOURLY_USD": ".526"}
+           "GPU_WORKER_KEY": worker_key, "GPU_MONTHLY_USD": "20", "GPU_WARM_ENABLED": "1", "GPU_PERSISTENT_ENABLED":"1", "GPU_HOURLY_USD": ".526"}
     try:
         logs.create_log_group(logGroupName="/aws/lambda/" + name)
     except logs.exceptions.ResourceAlreadyExistsException:
@@ -114,7 +114,7 @@ def deploy(args):
     lam.get_waiter("function_active_v2").wait(FunctionName=name)
     lam.get_waiter("function_updated_v2").wait(FunctionName=name)
     lam.put_function_concurrency(FunctionName=name, ReservedConcurrentExecutions=1)
-    rule = events.put_rule(Name=name + "-expiry", ScheduleExpression="rate(5 minutes)", State="ENABLED")
+    rule = events.put_rule(Name=name + "-expiry", ScheduleExpression="rate(1 minute)", State="ENABLED")
     try:
         lam.add_permission(FunctionName=name, StatementId="ExpiryOnly", Action="lambda:InvokeFunction",
                            Principal="events.amazonaws.com", SourceArn=rule["RuleArn"])

@@ -58,6 +58,11 @@ def lease_for(token, prefix):
 
 
 def reap():
+    if os.environ.get('GPU_PERSISTENT_ENABLED') == '1':
+        from persistent import reconcile
+        reconcile(__import__(__name__))
+        settle_budget()
+        return {'persistent_reconciled': True}
     expired = [i["InstanceId"] for i in instances()
                if time.time() - i["LaunchTime"].timestamp() > TTL]
     pool = read_json("control/warm.json", {})
@@ -106,7 +111,7 @@ def settle_budget():
             found=ec2.describe_instances(InstanceIds=[value["instance_id"]])["Reservations"]
             if not found:continue
             instance=found[0]["Instances"][0]
-            if instance["State"]["Name"] not in ("shutting-down","terminated"):continue
+            if instance["State"]["Name"] not in ("stopped","shutting-down","terminated"):continue
             match=re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT",instance.get("StateTransitionReason",""))
             if match:
                 stop=dt.datetime.strptime(match[1],"%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
@@ -129,7 +134,9 @@ def reserve_budget(token):
     ledger = read_json(key, {"baseline_usd": 0, "reservations": {}})
     amount = (TTL + 5*60) / 3600 * float(os.environ.get("GPU_HOURLY_USD", ".526"))
     if token not in ledger["reservations"]:
-        total = ledger.get("baseline_usd", 0) + sum(v["reserved_usd"] for v in ledger["reservations"].values())
+        storage = 3.20 if os.environ.get('GPU_PERSISTENT_ENABLED') == '1' else 0
+        ledger['storage_reserved_usd'] = max(storage, ledger.get('storage_reserved_usd', 0))
+        total = ledger.get("baseline_usd", 0) + ledger['storage_reserved_usd'] + sum(v["reserved_usd"] for v in ledger["reservations"].values())
         if total + amount > float(os.environ.get("GPU_MONTHLY_USD", "20")):
             raise RuntimeError("Monthly GPU budget exhausted")
         ledger["reservations"][token] = {"reserved_usd": amount, "epoch": time.time(), "hourly_usd": float(os.environ.get("GPU_HOURLY_USD", ".526"))}
@@ -166,6 +173,48 @@ def attach_warm(token, prefix):
     return {"status":"launched","instance_id":pool["instance_id"],"warm_reused":True}
 
 
+def bootstrap_script(cfg, warm):
+    encoded = base64.b64encode(json.dumps(cfg).encode()).decode()
+    bundle_url = signed(os.environ["GPU_WORKER_KEY"])
+    script = """#!/bin/bash
+set -eo pipefail
+systemd-run --unit=sonitranslate-expiry --on-active=25m /usr/sbin/shutdown -h now || shutdown -h +25
+trap '/usr/sbin/shutdown -h now' EXIT
+install -d -m 700 /opt/sonitranslate-worker
+cd /opt/sonitranslate-worker
+curl -fsSL --connect-timeout 15 --max-time 180 BUNDLE_URL -o worker.zip
+unzip -oq worker.zip
+printf '%s' CONFIG_B64 | base64 -d > config.json
+chmod 600 config.json
+PY=/opt/pytorch/bin/python
+if [ ! -x "$PY" ]; then PY=/opt/conda/envs/pytorch/bin/python; fi
+if [ ! -x "$PY" ]; then PY=/usr/bin/python3; fi
+source "$(dirname "$PY")/activate" || true
+export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=120
+export LD_LIBRARY_PATH="$("$PY" -c 'import glob,sys; print(":".join(glob.glob(sys.prefix+"/lib/python*/site-packages/nvidia/*/lib")+glob.glob(sys.prefix+"/lib/python*/site-packages/torch/lib")))'):${LD_LIBRARY_PATH:-}"
+export SONITRANSLATE_WARM_WORKER=WARM_FLAG
+"$PY" -u WORKER_ENTRY config.json 2>&1 | tee /var/log/sonitranslate-worker.log /dev/console
+""".replace("BUNDLE_URL", shlex.quote(bundle_url)).replace("CONFIG_B64", shlex.quote(encoded)).replace("WARM_FLAG", "1" if warm else "0").replace("WORKER_ENTRY", "warm_worker.py" if warm else "worker.py")
+    if cfg.get('persistent'):
+        # cloud-init runs per-boot scripts on restart, but user-data only once.
+        # Fetch the broker's freshly replaced user-data through IMDSv2 each boot.
+        hook = '''install -d -m 700 /var/lib/cloud/scripts/per-boot
+cat > /var/lib/cloud/scripts/per-boot/sonitranslate-resume <<'RESUME'
+#!/bin/bash
+set -eu
+/usr/sbin/shutdown -h +25
+trap '/usr/sbin/shutdown -h now' EXIT
+TOKEN=$(curl -fsS --max-time 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)
+curl -fsS --max-time 15 -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/user-data -o /run/sonitranslate-boot.sh
+chmod 600 /run/sonitranslate-boot.sh
+/bin/bash /run/sonitranslate-boot.sh
+RESUME
+chmod 700 /var/lib/cloud/scripts/per-boot/sonitranslate-resume
+'''
+        script = script.replace('install -d -m 700 /opt/sonitranslate-worker', hook+'install -d -m 700 /opt/sonitranslate-worker', 1)
+    return script
+
+
 def handler(event, context):
     if event.get("source") == "aws.events" or event.get("op") == "reap":
         return reap()
@@ -190,7 +239,22 @@ def handler(event, context):
         reap()
         existing = read_json(prefix + "lease.json")
         if existing and existing.get("instance_id"):
+            if existing.get('start_pending'):
+                if time.time()-existing['requested_epoch'] > TTL:
+                    raise RuntimeError('GPU restart intent expired')
+                current=ec2.describe_instances(InstanceIds=[existing['instance_id']])['Reservations'][0]['Instances'][0]
+                if current['State']['Name']=='stopped':
+                    ec2.start_instances(InstanceIds=[existing['instance_id']])
+                elif current['State']['Name'] not in ('pending','running'):
+                    return {'status':'busy'}
+                existing.pop('start_pending')
+                put_json(prefix+'lease.json',existing)
             return {"status": "launched", "instance_id": existing["instance_id"]}
+        if os.environ.get('GPU_PERSISTENT_ENABLED') == '1':
+            from persistent import launch_existing
+            result = launch_existing(__import__(__name__), token, prefix)
+            if result is not None:
+                return result
         own = instances(token, include_terminated=True)
         if own:
             return {"status": "launched", "instance_id": own[0]["InstanceId"]}
@@ -211,27 +275,11 @@ def handler(event, context):
             pool_prefix="pools/"+token+"/"
             put_json(pool_prefix+"command.json",cfg)
             cfg={"command_url":signed(pool_prefix+"command.json"),"pool_report_url":signed(pool_prefix+"report.json","put_object")}
+            if os.environ.get('GPU_PERSISTENT_ENABLED') == '1':
+                cfg.update(persistent=True, activation=token, deadline_epoch=time.time()+TTL-120)
         encoded = base64.b64encode(json.dumps(cfg).encode()).decode()
         bundle_url = signed(os.environ["GPU_WORKER_KEY"])
-        bootstrap = """#!/bin/bash
-set -eo pipefail
-systemd-run --unit=sonitranslate-expiry --on-active=25m /usr/sbin/shutdown -h now || shutdown -h +25
-trap '/usr/sbin/shutdown -h now' EXIT
-install -d -m 700 /opt/sonitranslate-worker
-cd /opt/sonitranslate-worker
-curl -fsSL --connect-timeout 15 --max-time 180 BUNDLE_URL -o worker.zip
-unzip -oq worker.zip
-printf '%s' CONFIG_B64 | base64 -d > config.json
-chmod 600 config.json
-PY=/opt/pytorch/bin/python
-if [ ! -x "$PY" ]; then PY=/opt/conda/envs/pytorch/bin/python; fi
-if [ ! -x "$PY" ]; then PY=/usr/bin/python3; fi
-source "$(dirname "$PY")/activate" || true
-export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=120
-export LD_LIBRARY_PATH="$("$PY" -c 'import glob,sys; print(":".join(glob.glob(sys.prefix+"/lib/python*/site-packages/nvidia/*/lib")+glob.glob(sys.prefix+"/lib/python*/site-packages/torch/lib")))'):${LD_LIBRARY_PATH:-}"
-export SONITRANSLATE_WARM_WORKER=WARM_FLAG
-"$PY" -u WORKER_ENTRY config.json 2>&1 | tee /var/log/sonitranslate-worker.log /dev/console
-""".replace("BUNDLE_URL", shlex.quote(bundle_url)).replace("CONFIG_B64", shlex.quote(encoded)).replace("WARM_FLAG", "1" if warm else "0").replace("WORKER_ENTRY", "warm_worker.py" if warm else "worker.py")
+        bootstrap = bootstrap_script(cfg, warm)
         tags = [{"Key": "Service", "Value": SERVICE}, {"Key": "GPUJob", "Value": token},
                 {"Key": "Name", "Value": "SoniTranslate temporary T4"}]
         requested_epoch = time.time()
@@ -245,7 +293,7 @@ export SONITRANSLATE_WARM_WORKER=WARM_FLAG
             BlockDeviceMappings=[{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 40,
                                   "VolumeType": "gp3", "Encrypted": True, "DeleteOnTermination": True}}],
             MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1},
-            InstanceInitiatedShutdownBehavior="terminate",
+            InstanceInitiatedShutdownBehavior="stop" if cfg.get('persistent') else "terminate",
             TagSpecifications=[{"ResourceType": kind, "Tags": tags} for kind in ("instance", "volume")])
         launched = response["Instances"][0]
         ledger=read_json(budget_key)
@@ -253,7 +301,8 @@ export SONITRANSLATE_WARM_WORKER=WARM_FLAG
         put_json(budget_key,ledger)
         put_json(prefix + "lease.json", {"instance_id": launched["InstanceId"], "requested_epoch": requested_epoch, "warm": warm, "pool_token": token})
         if warm:
-            put_json("control/warm.json",{"instance_id":launched["InstanceId"],"requested_epoch":requested_epoch,"pool_token":token,"active_token":token})
+            put_json("control/warm.json",{"instance_id":launched["InstanceId"],"requested_epoch":requested_epoch,"pool_token":token,"active_token":token,
+                "persistent":bool(cfg.get('persistent')), "activation":token})
         return {"status": "launched", "instance_id": launched["InstanceId"]}
     if op == "poll":
         report = read_json(prefix + "report.json", {"status": "starting", "stage": "booting"})
@@ -267,6 +316,11 @@ export SONITRANSLATE_WARM_WORKER=WARM_FLAG
         return report
     if op == "close":
         lease = lease_for(token, prefix)
+        if lease and lease.get('warm'):
+            pool=read_json('control/warm.json',{})
+            if pool.get('instance_id')==lease['instance_id'] and pool.get('active_token')!=token:
+                # A late or duplicate close must not kill another video's task.
+                return {'terminated':False,'warm_released':True,'superseded':True}
         if lease and lease.get("warm") and read_json(prefix+"report.json",{}).get("status") == "complete":
             pool=read_json("control/warm.json",{})
             if pool.get("active_token") == token:
